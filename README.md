@@ -1,4 +1,4 @@
-PHOEBE 2.4
+PHOEBE 2.5
 ------------------------
 
 <p align="center"><a href="https://phoebe-project.org"><img src="./images/logo_blue.svg" alt="PHOEBE logo" width="160px" align="center"/></a></p>
@@ -9,10 +9,10 @@ PHOEBE 2.4
 
 <p align="center">
   <a href="https://pypi.org/project/phoebe/"><img src="https://img.shields.io/badge/pip-phoebe-blue.svg"/></a>
-  <a href="https://phoebe-project.org/install"><img src="https://img.shields.io/badge/python-3.8+-blue.svg"/></a>
+  <a href="https://phoebe-project.org/install"><img src="https://img.shields.io/badge/python-3.10+-blue.svg"/></a>
   <a href="https://github.com/phoebe-project/phoebe2/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-GPL3-blue.svg"/></a>
   <a href="https://github.com/phoebe-project/phoebe2/actions/workflows/on_pr.yml?query=branch%3Amaster"><img src="https://github.com/phoebe-project/phoebe2/actions/workflows/on_pr.yml/badge.svg?branch=master"/></a>
-  <a href="https://phoebe-project.org/docs/2.4"><img src="https://github.com/phoebe-project/phoebe2-docs/actions/workflows/build-docs.yml/badge.svg?branch=2.4"/></a>
+  <a href="https://phoebe-project.org/docs/2.5"><img src="https://github.com/phoebe-project/phoebe2-docs/actions/workflows/build-docs.yml/badge.svg?branch=2.5"/></a>
 <br/>
   <a href="https://ui.adsabs.harvard.edu/abs/2016ApJS..227...29P"><img src="https://img.shields.io/badge/ApJS-Prsa+2016-lightgrey.svg"/></a>
   <a href="https://ui.adsabs.harvard.edu/abs/2018ApJS..237...26H"><img src="https://img.shields.io/badge/ApJS-Horvat+2018-lightgrey.svg"/></a>
@@ -32,7 +32,7 @@ PHOEBE stands for PHysics Of Eclipsing BinariEs. PHOEBE is pronounced [fee-bee](
 
 PHOEBE 2 is a rewrite of the original PHOEBE code. For most up-to-date information please refer to the PHOEBE project webpage: [https://phoebe-project.org](https://phoebe-project.org)
 
-PHOEBE 2.0 is described by the release paper published in the Astrophysical Journal Supplement, [Prša et al. (2016, ApJS 227, 29)](https://ui.adsabs.harvard.edu/#abs/2016ApJS..227...29P).  The addition of support for misaligned stars in version 2.1 is described in [Horvat et al. (2018, ApJS 237, 26)](https://ui.adsabs.harvard.edu/#abs/2018ApJS..237...26H).  Interstellar extinction and support for Python 3 was added in version 2.2 and described in [Jones et al. (2020, ApJS 247, 63)](https://ui.adsabs.harvard.edu/abs/2020ApJS..247...63J).  Inclusion of a general framework for solving the inverse problem as well as support for the [web and desktop clients](https://phoebe-project.org/clients) was introduced in version 2.3 as described in [Conroy et al. (2020, ApJS 250, 34)](https://ui.adsabs.harvard.edu/abs/2020ApJS..250...34C), which also removes support for Python 2.  PHOEBE 2.4 improves on the geometry and ebai estimators, updates gaussian processes to use either scikit-learn or celerite2, and adds support for submitting compute or solver runs on external servers.  These updates and fitting "best practices" will be discussed in Kochoska et al., in prep.
+PHOEBE 2.0 is described by the release paper published in the Astrophysical Journal Supplement, [Prša et al. (2016, ApJS 227, 29)](https://ui.adsabs.harvard.edu/#abs/2016ApJS..227...29P).  The addition of support for misaligned stars in version 2.1 is described in [Horvat et al. (2018, ApJS 237, 26)](https://ui.adsabs.harvard.edu/#abs/2018ApJS..237...26H).  Interstellar extinction and support for Python 3 was added in version 2.2 and described in [Jones et al. (2020, ApJS 247, 63)](https://ui.adsabs.harvard.edu/abs/2020ApJS..247...63J).  Inclusion of a general framework for solving the inverse problem as well as support for the [web and desktop clients](https://phoebe-project.org/clients) was introduced in version 2.3 as described in [Conroy et al. (2020, ApJS 250, 34)](https://ui.adsabs.harvard.edu/abs/2020ApJS..250...34C), which also removes support for Python 2.  PHOEBE 2.4 improved on the geometry and ebai estimators, updates gaussian processes to use either scikit-learn or celerite2, and adds support for submitting compute or solver runs on external servers.  PHOEBE 2.5 introduces atmospheres for hot, compact stars (TMAP and Tremblay atmospheres), support to extrapolate atmospheres and blend into blackbody, as well as define custom features that hook into PHOEBE's logic for advanced, flexible custom science cases.
 
 PHOEBE 2 is released under the [GNU General Public License v3](https://www.gnu.org/licenses/gpl-3.0.en.html).
 
@@ -58,7 +58,7 @@ To install PHOEBE 2 from the source locally, go to the `phoebe2/` directory and 
 
     pip install .
 
-Note that as of the 2.4.16 release, PHOEBE requires Python 3.8 or later.  For further details on pre-requisites consult the [PHOEBE project webpage](https://phoebe-project.org/install/2.4).
+Note that as of the 2.5 release, PHOEBE requires Python 3.10 or later.  For further details on pre-requisites consult the [PHOEBE project webpage](https://phoebe-project.org/install/2.5).
 
 
 GETTING STARTED
@@ -70,7 +70,6 @@ PHOEBE 2 has a fairly steep learning curve. To start PHOEBE from python, issue:
     >>> import phoebe
     >>>
 
-As of the 2.3 release, PHOEBE also includes a desktop and web client user-interface which is installed independently of the python package here.  See the [phoebe2-ui repository](https://github.com/phoebe-project/phoebe2-ui) and [phoebe-project.org/clients](https://phoebe-project.org/clients) for more details.
 
 To understand how to use PHOEBE, please consult the [tutorials, scripts and manuals](https://phoebe-project.org/docs/2.4/) hosted on the PHOEBE webpage.
 
@@ -78,7 +77,53 @@ To understand how to use PHOEBE, please consult the [tutorials, scripts and manu
 CHANGELOG
 ----------
 
+### 2.5.5
+
+* Fix bug where aligned stars in circular orbits were treated as misaligned for about 30% of inclinations (due to an exact floating-point comparison), so they were re-meshed at every time point and run_compute was several times slower. [#1179]
+* Fixes unit mismatch in the bolometric filter (nm -> A). [#1185]
+* Fixes a scipy 0.18+ compatibility issue with spline interpolation. [#1181]
+* Fixes a fits keyword failure on legacy passband load. [#1183]
+* Fix bug where linear extrapolation for off-grid atmospheric parameters in certain circumstances produced intensity spikes. [#1188]
+* Interstellar extinction was interpolated in linear space instead of log10 space of extinction coefficients, which caused large interpolation errors (up to ~17% under-extincted fluxes); interpolation is now done in log10 space, with maximal deviation of <1 mmag.
+
+### 2.5.4
+
+* Fix bug setting all sigmas to nan when a bin with <=1 point was encountered. Now it also handles cases of bins with zero scatter. These sigmas are evaluated as median of other bins or default to 1.0 if that is not possible. [#1169]
+* Fix bug where solvers would raise an error if the lnpriors calculation fails (due to parameter out of bounds or failed constraints).  This now correctly returns an lnprior of -inf. [#1171]
+* Fixes bug where passbands would not automatically download missing blackbody tables when blending is enabled. [#1168]
+* Fixes calculate_lnlikelihood when mesh datasets are included in the referenced model. [#1172]
+* Fixes a segfault when distortion_method='none' for both components. [#1170]
+
+### 2.5.3
+
+* Fix bug in estimators where numpy would raise an error saying `setting an array element with a sequence. The requested array has an inhomogeneous shape after 1 dimensions.` [#1162]
+* Fix bug with automatic detection of available cpus for multiprocessing and related errors. Instead of returning all cores in the node, it now checks for actually available for the process and correctly raises errors. [#1163]
+
+### 2.5.2
+
+* Fix bug preventing computing a spot on the secondary component of a contact system. [#1157]
+
+### 2.5.1
+
+* Updates ndpolator version to 1.3.1 which improves support for building on windows. [#1153]
+
+### 2.5.0
+
+* Adds blending/TMAP atmosphere support and the related passband and intensity infrastructure. [#1132]
+
+* Adds new infrastructure for user-defined features. [#902]
+
+### 2.4.23
+
+* Fixes differential corrections on SB1 RV data. [#1113]
+
 ### 2.4.22
+
+* Fixes bug where LS periodogram was returning frequency instead of period [#1089]
+* Fixes passband luminosity computation for the dataset-scaled mode. [#1091]
+* Fixes third light computation when multiple passbands are used. [#1091]
+* Argument order for compute_l3s() changed to explicitly provide the model as it is required for correct scaling. [#1091]
+* Fixes support for newer releases of scipy. [#1102]
 
 ### 2.4.21
 

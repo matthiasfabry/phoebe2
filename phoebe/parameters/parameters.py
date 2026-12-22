@@ -4,6 +4,7 @@ General logic for all Parameters and ParameterSets which makeup the overall
 framework of the PHOEBE 2.0 frontend.
 """
 
+from phoebe.atmospheres.models import _atmtable
 from phoebe.constraints.expression import ConstraintVar
 # from phoebe.constraints import builtin
 from phoebe.parameters.twighelpers import _uniqueid_to_uniquetwig
@@ -198,7 +199,7 @@ _forbidden_labels += ['phoebe_version', 'dict_filter',
                       'auto_add_figure', 'auto_remove_figure', 'web_client', 'web_client_url']
 
 # from component
-_forbidden_labels += ['requiv', 'requiv_max', 'requiv_min', 'teff', 'abun', 'logg',
+_forbidden_labels += ['requiv', 'requiv_max', 'requiv_min', 'teff', 'abun', 'loghefrac', 'logg',
                       'fillout_factor', 'pot_min', 'pot_max',
                       'period_anom',
                       'syncpar', 'period', 'pitch', 'yaw', 'incl', 'long_an',
@@ -224,7 +225,7 @@ _forbidden_labels += ['times', 'fluxes', 'sigmas', 'sigmas_lnf',
                      'pblum_mode', 'pblum_ref', 'pblum', 'pbflux',
                      'pblum_dataset', 'pblum_component',
                      'l3_mode', 'l3', 'l3_frac',
-                     'exptime', 'rvs', 'wavelengths', 'rv_offset',
+                     'exptime', 'rvs', 'wavelengths',
                      'flux_densities', 'profile_func', 'profile_rest', 'profile_sv',
                      'us', 'vs', 'ws', 'vus', 'vvs', 'vws',
                      'include_times', 'columns', 'coordinates',
@@ -237,13 +238,16 @@ _forbidden_labels += ['times', 'fluxes', 'sigmas', 'sigmas_lnf',
                      'intensities', 'abs_intensities',
                      'normal_intensities', 'abs_normal_intensities',
                      'boost_factors', 'ldint', 'ptfarea',
-                     'pblum', 'pblum_ext', 'abs_pblum', 'abs_pblum_ext']
+                     'pblum', 'pblum_ext', 'abs_pblum', 'abs_pblum_ext',
+                     'blending_factors', 'extrapolation_dists']
 
 
 # from compute:
 _forbidden_labels += ['enabled', 'dynamics_method', 'ltte', 'comments',
                       'gr', 'stepsize', 'integrator',
                       'irrad_method', 'mesh_method', 'distortion_method',
+                      'atm_extrapolation_method', 'ld_extrapolation_method',
+                      'blending_method', 'extrapolation_max_frac',
                       'ntriangles', 'rv_grav',
                       'mesh_offset', 'mesh_init_phi', 'horizon_method', 'eclipse_method',
                       'atm', 'lc_method', 'rv_method', 'fti_method', 'fti_oversample',
@@ -301,7 +305,7 @@ _forbidden_labels += ['colat', 'long', 'radius', 'relteff',
                       'rho', 'sigma', 'tau', 'period', 'Q0', 'dQ', 'f', 'eps',
                       'sigma_0', 'constant_value_bounds', 'length_scale_bounds',
                       'noise_level_bounds', 'periodicity_bounds', 'alpha_bounds', 'nu_bounds',
-                      'sigma_0_bounds', 'alg_operation',
+                      'sigma_0_bounds', 'alg_operation', 'feature_type', 'custom_code'
                       ]
 
 # from figure:
@@ -3044,7 +3048,7 @@ class ParameterSet(object):
 
         Returns
         ---------
-        * (<phoebe.parameters.Parameter, bool): the Parameter object (either
+        * (<phoebe.parameters.Parameter>, bool): the Parameter object (either
             from filtering or newly created) and a boolean telling whether the
             Parameter was created or not.
 
@@ -3816,9 +3820,9 @@ class ParameterSet(object):
             raise TypeError("model must be of type string or None")
 
         if not len(self.filter(context='model', **_skip_filter_checks).models):
-            model_ps = self._bundle.filter(model=model, context='model', dataset=dataset, component=component, **_skip_filter_checks)
+            model_ps = self._bundle.filter(model=model, context='model', dataset=dataset, component=component, **_skip_filter_checks).exclude(kind='mesh', **_skip_filter_checks)
         else:
-            model_ps = self.filter(model=model, context='model', dataset=dataset, component=component, **_skip_filter_checks)
+            model_ps = self.filter(model=model, context='model', dataset=dataset, component=component, **_skip_filter_checks).exclude(kind='mesh', **_skip_filter_checks)
 
         if model is not None and model not in model_ps.models:
             raise ValueError("model '{}' not found".format(model))
@@ -5401,6 +5405,15 @@ class ParameterSet(object):
             elif qualifier in ['visibilities']:
                 kwargs.setdefault('{}map'.format(af_direction), 'RdYlGn')
                 kwargs.setdefault('{}lim'.format(af_direction), (0,1))
+            elif qualifier == 'blending_factors':
+                kwargs.setdefault('{}map'.format(af_direction), 'RdYlGn_r')
+                kwargs.setdefault('{}lim'.format(af_direction), (0,1))
+            elif qualifier == 'extrapolation_dists':
+                kwargs.setdefault('{}map'.format(af_direction), 'RdYlGn_r')
+                # NOTE: max value here should match the value of blending_margin
+                # passed to interpolate_inorms/imus, which is currently
+                # hardcoded to 3
+                kwargs.setdefault('{}lim'.format(af_direction), (0,3))
 
         #### LABEL FOR LEGENDS
         attrs = ['component', 'dataset']
@@ -7266,8 +7279,17 @@ class Parameter(object):
                 enabled_features_with_kind = self._bundle.filter(qualifier='enabled', value=True, compute=self.compute, feature=features_with_kind, **_skip_filter_checks).features
                 return dataset in self._bundle.filter(context='feature', feature=enabled_features_with_kind, **_skip_filter_checks).datasets
 
-            else:
+            elif qualifier == 'atm_in_computes': # can probably get rid of this, but will break any bundle created in blending dev branch
+                compute_atms = [p.get_value() for p in self._bundle.filter(qualifier='atm', context='compute', component=self.component, **_skip_filter_checks).to_list()]
+                if value[0] in ['!', '~']:
+                    return not all(fnmatch(atm, value[1:]) for atm in compute_atms)
+                return any(fnmatch(atm, value) for atm in compute_atms)
 
+            elif qualifier == 'atm_in_computes_has_axis':
+                compute_atms = [p.get_value() for p in self._bundle.filter(qualifier='atm', context='compute', component=self.component, **_skip_filter_checks).to_list()]
+                return any(_atmtable.get(compute_atm).has_axis(value) for compute_atm in compute_atms)
+
+            else:
                 # the parameter needs to have all the same meta data except qualifier
                 # TODO: switch this to use self.get_parent_ps ?
                 metawargs = {k:v for k,v in self.get_meta(ignore=['twig', 'uniquetwig', 'uniqueid']+remove_metawargs).items() if v is not None}
@@ -7891,8 +7913,6 @@ class StringParameter(Parameter):
             or is not a valid value for the Parameter.
         """
         self._readonly_check(**kwargs)
-
-        _orig_value = _deepcopy(value)
 
         try:
             value = str(value)
@@ -9893,11 +9913,14 @@ class FloatParameter(Parameter):
 
         # handle wrapping for angle measurements
         if value is not None and value.unit.physical_type == 'angle':
-            # NOTE: this may fail for nparray types
-            if value > (360*u.deg) or value < (0*u.deg):
+            value_deg = value.to(u.deg).value
+            out_of_range = np.any((value_deg > 360.0) | (value_deg < 0.0))
+            if out_of_range:
                 if self._bundle is not None and self._bundle._within_solver and not kwargs.get('from_constraint', False):
-                    if abs(value.to(u.deg).value - self._value.to(u.deg).value) > 180:
-                        raise ValueError("value further than 180 deg from {}".format(self._value.to(u.deg).value))
+                    if self._value is not None:
+                        old_deg = self._value.to(u.deg).value
+                        if np.any(np.abs(np.asarray(value_deg) - np.asarray(old_deg)) > 180.0):
+                            raise ValueError("value further than 180 deg from {}".format(old_deg))
                 value = value % (360*u.deg)
                 logger.info("wrapping value of {} to {}".format(self.qualifier, value))
 
@@ -11947,8 +11970,6 @@ class ConstraintParameter(Parameter):
             return False
 
         def get_values(vars, safe_label=True, string_safe_arrays=False, use_distribution=None, needs_builtin=False):
-            # use np.float64 so that dividing by zero will result in a
-            # np.inf
             def _single_value(quantity, string_safe_arrays=False):
                 if isinstance(quantity, u.Quantity):
                     if self.in_solar_units:
@@ -12677,3 +12698,83 @@ class JobParameter(Parameter):
         # TODO: options for whether to pass delete_volume
         self.crimpl_job.resubmit_script()
         self._value = 'unknown'
+
+
+class CodeParameter(StringParameter):
+    @staticmethod
+    def get_code_for_cls(cls, ignore=None):
+        import inspect
+
+        if ignore is None:
+            ignore = []
+
+        # inspect.getmembers_static is unavailable in older Python versions.
+        if hasattr(inspect, 'getmembers_static'):
+            members = inspect.getmembers_static(cls)
+        else:
+            members = [(name, inspect.getattr_static(cls, name)) for name in dir(cls)]
+
+        code = inspect.getsource(cls.__init__)
+        for name, member in members:
+            if name in ignore:
+                continue
+            if name.startswith('__') and name not in ['__repr__']:
+                continue
+            if isinstance(member, property):
+                raise ValueError("input class cannot contain any properties")
+            if hasattr(member, '__call__') or hasattr(member, '__wrapped__'):
+                code += inspect.getsource(member)
+            else:
+                value = getattr(cls, name)
+                if isinstance(value, str):
+                    value = f"'{value}'"
+                code += f"    {name} = {value}\n"
+        return code
+
+    @staticmethod
+    def get_class_from_code(code, clsname='ClassFromCode'):
+        code = f"class {clsname}:\n    def __repr__(self):\n        return '<Feature {clsname}>'\n" + code
+        namespace = {}
+        exec(code, globals(), namespace)
+        return namespace[clsname]
+
+    def set_value(self, value, **kwargs):
+        if isinstance(value, str):
+            str_value = value
+        else:
+            str_value = self.get_code_for_cls(value, ignore=['get_parameters'])
+        try:
+            self.get_class_from_code(str_value)
+        except Exception as err:
+            raise ValueError(f"Error parsing code for {self.kind}: {str(err)}")
+        super().set_value(str_value, **kwargs)
+
+    def get_source_code(self, **kwargs):
+        """
+        Return the raw source string stored in this <phoebe.parameters.CodeParameter>.
+
+        See also:
+        * <phoebe.parameters.CodeParameter.get_value>
+
+        Arguments
+        ----------
+        * `**kwargs`: forwarded to <phoebe.parameters.StringParameter.get_value>
+            for default/override behavior.
+
+        Returns
+        -------
+        * (str): code string used to reconstruct the runtime class.
+        """
+        return super().get_value(**kwargs)
+
+    def to_dict(self):
+        """
+        Return dictionary representation with code serialized as a string.
+        """
+        d = super().to_dict()
+        d['value'] = self.get_source_code()
+        return d
+
+    def get_value(self, **kwargs):
+        str_value = self.get_source_code(**kwargs)
+        return self.get_class_from_code(str_value, self.kind)

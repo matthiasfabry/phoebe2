@@ -1,22 +1,20 @@
-import sys
-import subprocess
 import os
+import numpy as np
 
 try:
     from subprocess import DEVNULL
 except ImportError:
-    import os
     DEVNULL = open(os.devnull, 'wb')
 
+import numpy as np
 import re
 import json
 import atexit
 import time
-from datetime import datetime
 from packaging.version import parse
 from copy import deepcopy as _deepcopy
 import pickle as _pickle
-from inspect import getsource as _getsource
+from inspect import getsource as _getsource, isclass
 
 from scipy.optimize import curve_fit as cfit
 from tqdm import tqdm as _tqdm
@@ -35,13 +33,16 @@ from phoebe.parameters import constraint as _constraint
 from phoebe.parameters import feature as _feature
 from phoebe.parameters import figure as _figure
 from phoebe.parameters import server as _server
-from phoebe.parameters.parameters import _uniqueid, _clientid, _return_ps, _extract_index_from_string, _corner_twig, _corner_label, _cached_crimpl_servers
-from phoebe.backend import backends, mesh
-from phoebe.backend import universe as _universe
+from phoebe.parameters.parameters import _uniqueid, _clientid, _return_ps, _extract_index_from_string, _corner_twig, _cached_crimpl_servers
+from phoebe.backend import backends
 from phoebe.solverbackends import solverbackends as _solverbackends
 from phoebe.distortions import roche
 from phoebe.frontend import io
-from phoebe.atmospheres.passbands import list_installed_passbands, list_online_passbands, get_passband, update_passband, _timestamp_to_dt
+from phoebe.features.common import BaseFeature
+from phoebe.features import dataset_features, component_features
+from phoebe.features.gaussian_processes import handle_gaussian_processes, _use_celerite2, _use_sklearn
+from phoebe.atmospheres import models
+from phoebe.atmospheres import passbands
 from phoebe import pool as _pool
 from phoebe.dependencies import distl as _distl
 from phoebe.dependencies import crimpl as _crimpl
@@ -57,7 +58,6 @@ import logging
 logger = logging.getLogger("BUNDLE")
 logger.addHandler(logging.NullHandler())
 
-from io import IOBase
 
 _bundle_cache_dir = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'default_bundles'))+'/'
 
@@ -80,23 +80,6 @@ except ImportError:
     _can_client = False
 else:
     _can_client = True
-
-try:
-    import sklearn as _sklearn
-    from sklearn.gaussian_process import GaussianProcessRegressor
-except ImportError:
-    logger.warning("scikit-learn not installed: only required for gaussian processes")
-    _use_sklearn = False
-else:
-    _use_sklearn = True
-
-try:
-    import celerite2 as _celerite2
-except ImportError:
-    logger.warning("celerite2 not installed: only required for gaussian processes")
-    _use_celerite2 = False
-else:
-    _use_celerite2 = True
 
 
 def _get_add_func(mod, func, return_none_if_not_found=False):
@@ -273,6 +256,9 @@ class RunChecksReport(object):
     def __str__(self):
         """String representation for the ParameterSet."""
         return "Run Checks Report: {}\n".format(self.status) + "\n".join([str(i) for i in self.items])
+
+    def __len__(self):
+        return len(self._items)
 
     @property
     def passed(self):
@@ -993,17 +979,43 @@ class Bundle(ParameterSet):
                 if solved_for.qualifier != constraint.constraint_func:
                     new_constraint_ps.get_parameter().flip_for(solved_for.twig)
 
-        # if phoebe_version_import < parse("2.5.0") or ".dev" in version:
-        #     warning = "importing from an older version ({}) of PHOEBE to PHOEBE 2.5+.  This may take some time.  Please check all values.".format(phoebe_version_import)
-        #     logger.warning(warning)
-        #     # update all datasets to get boosting_method/index parameters
-        #     for dataset in b.filter(qualifier='passband', context='dataset', **_skip_filter_checks).datasets:
-        #         logger.info("attempting to update dataset='{}' to new version requirements".format(dataset))
-        #         ps_ds = b.filter(context='dataset', dataset=dataset, **_skip_filter_checks)
-        #         ds_kind = ps_ds.kind
-        #         dict_ds = _ps_dict(ps_ds, include_constrained=False)
-        #         b.remove_dataset(dataset, context=['dataset', 'constraint'])
-        #         b.add_dataset(ds_kind, dataset=dataset, check_label=False, **dict_ds)
+        if phoebe_version_import < parse("2.5.0"):
+            warning = "importing from an older version ({}) of PHOEBE to PHOEBE 2.5+.  This may take some time.  Please check all values.".format(phoebe_version_import)
+            logger.warning(warning)
+            # migrate rv_offset@dataset to new feature implementation, if non-zero
+            for rv_ds in b.filter(context='dataset', kind='rv', **_skip_filter_checks).datasets:
+                rv_offset_ps = b.filter(qualifier='rv_offset', dataset=rv_ds, context='dataset', **_skip_filter_checks)
+                b.add_feature('rv_offset', dataset=rv_ds)
+                for rv_offset_param in rv_offset_ps.filter(qualifier='rv_offset', **_skip_filter_checks).to_list():
+                    b.set_value(qualifier='rv_offset', dataset=rv_ds, component=rv_offset_param.component, context='feature', value=rv_offset_param.get_quantity(**_skip_filter_checks))
+            # delete original rv_offset parameters
+            b.remove_parameters_all(qualifier='rv_offset', context='dataset', **_skip_filter_checks)
+
+            # update all datasets to get boosting_method/index parameters
+            for dataset in b.filter(qualifier='passband', context='dataset', **_skip_filter_checks).datasets:
+                logger.info("attempting to update dataset='{}' to new version requirements".format(dataset))
+                ps_ds = b.filter(context='dataset', dataset=dataset, **_skip_filter_checks)
+                ds_kind = ps_ds.kind
+                dict_ds = _ps_dict(ps_ds, include_constrained=False)
+                b.remove_dataset(dataset, context=['dataset', 'constraint'])
+                b.add_dataset(ds_kind, dataset=dataset, check_label=False, **dict_ds)
+            for compute in b.filter(context='compute', **_skip_filter_checks).computes:
+                logger.info("attempting to update compute='{}' to new version requirements".format(compute))
+                ps_compute = b.filter(context='compute', compute=compute, **_skip_filter_checks)
+                compute_kind = ps_compute.kind
+                dict_compute = _ps_dict(ps_compute)
+                # NOTE: we will not remove (or update) the dataset from any existing models
+                b.remove_compute(compute, context=['compute'])
+                b.add_compute(compute_kind, compute=compute, check_label=False, overwrite=True, **dict_compute)
+            # update all components to get new loghefrac parameter
+            for component in b.filter(context='component', **_skip_filter_checks).components:
+                existing_values = {p.qualifier: p.get_value() for p in b.filter(context='component', component=component, **_skip_filter_checks).to_list()}
+                logger.info("migrating '{}' component".format(component))
+                logger.debug("applying existing values to {} component: {}".format(component, existing_values))
+                b.add_component(kind=b.get_component(component=component).kind, component=component, check_label=False, overwrite=True, **existing_values)
+
+            # rebuild hierarchy-dependent constraints after component migration
+            b.set_hierarchy()
 
         if conf_interactive_checks:
             logger.debug("re-enabling interactive_checks")
@@ -3177,19 +3189,20 @@ class Bundle(ParameterSet):
         Arguments
         -----------
         * `compute` (string or list of strings, optional, default=None): the
-            compute options to use  when running checks.  If None (or not provided),
+            compute options to use when running checks.  If None (or not provided),
             the compute options in the 'run_checks_compute@setting' parameter
             will be used (which defaults to all available compute options).
+            All enabled features in `compute` will also be checked.
         * `solver` (string or list of strings, optional, default=None): the
-            solver options to use  when running checks.  If None (or not provided),
+            solver options to use when running checks.  If None (or not provided),
             the compute options in the 'run_checks_solver@setting' parameter
             will be used (which defaults to all available solver options).
         * `solution` (string or list of strings, optional, default=None): the
-            solutions to use  when running checks.  If None (or not provided),
+            solutions to use when running checks.  If None (or not provided),
             the compute options in the 'run_checks_solution@setting' parameter
             will be used (which defaults to no solutions, if not set).
         * `figure` (string or list of strings, optional, default=None): the
-            figures to use  when running checks.  If None (or not provided),
+            figures to use when running checks.  If None (or not provided),
             the compute options in the 'run_checks_figure@setting' parameter
             will be used (which defaults to no figures, if not set).
         * `allow_skip_constraints` (bool, optional, default=False): whether
@@ -3289,14 +3302,6 @@ class Bundle(ParameterSet):
             parent = hier.get_parent_of(component)
             parent_ps = self.get_component(component=parent, **_skip_filter_checks)
             if kind in ['star']:
-                if self.get_value(qualifier='teff', component=component, context='component', unit=u.K, **_skip_filter_checks) >= 10000 and self.get_value(qualifier='ld_mode_bol', component=component, context='component', **_skip_filter_checks) == 'lookup':
-                    report.add_item(self,
-                                    "ld_mode_bol of 'lookup' uses a bolometric passband which is not reliable for hot stars.  Consider using ld_mode_bol of manual and providing ld_coeffs instead.",
-                                    [self.get_parameter(qualifier='teff', component=component, context='component'),
-                                     self.get_parameter(qualifier='ld_mode_bol', component=component, context='component')],
-                                    False, ['system', 'run_compute'])
-
-
                 # contact systems MUST by synchronous
                 if hier.is_contact_binary(component):
                     if self.get_value(qualifier='syncpar', component=component, context='component', **_skip_filter_checks) != 1.0:
@@ -3686,30 +3691,45 @@ class Bundle(ParameterSet):
         kwargs.setdefault('check_default', False)
 
         # run passband checks
-        all_pbs = list_passbands(full_dict=True)
-        online_pbs = list_online_passbands(full_dict=True)
+        all_pbs = passbands.list_passbands(full_dict=True)
+        online_pbs = passbands.list_online_passbands(full_dict=True)
 
+        # TODO: is this robust against flipping constraints?
         pb_needs_ext = self.get_value(qualifier='ebv', context='system', **_skip_filter_checks) != 0
+        blackbody_blending_params = self.filter(qualifier='blending_method',
+                                                compute=computes,
+                                                blending_method='blackbody',
+                                                check_visible=False,
+                                                check_default=True).to_list()
 
         for pbparam in self.filter(qualifier='passband', **_skip_filter_checks).to_list():
 
             # we include this in the loop so that we get the most recent dict
             # if a previous passband had to be updated
-            installed_pbs = list_installed_passbands(full_dict=True)
+            installed_pbs = passbands.list_installed_passbands(full_dict=True)
 
             pb = pbparam.get_value()
 
-            pb_needs_Inorm = True
             pb_needs_Imu = True
             pb_needs_ld = True
             pb_needs_ldint = True
 
             missing_pb_content = []
 
+            if len(blackbody_blending_params) and 'blackbody:Inorm' not in installed_pbs.get(pb, {}).get('content', []):
+                if 'blackbody:Inorm' in online_pbs.get(pb, {}).get('content', []):
+                    missing_pb_content += ['blackbody:Inorm']
+                else:
+                    report.add_item(self,
+                                    "'{}' passband ({}) does not support blending_method='blackbody'.".format(pb, pbparam.twig),
+                                    [pbparam] + blackbody_blending_params,
+                                    True, 'run_compute')
+
+            # TODO: do we really want to run this every time we run checks? Perhaps move to init?
             if pb_needs_ext and pb in ['Stromgren:u', 'Johnson:U', 'SDSS:u', 'SDSS:uprime']:
                 # need to check for bugfix in coefficients from 2.3.4 release
                 installed_timestamp = installed_pbs.get(pb, {}).get('timestamp', None)
-                if installed_timestamp is not None and _timestamp_to_dt(installed_timestamp) < _timestamp_to_dt("Mon Nov 2 00:00:00 2020"):
+                if installed_timestamp is not None and passbands._timestamp_to_dt(installed_timestamp) < passbands._timestamp_to_dt("Mon Nov 2 00:00:00 2020"):
                     report.add_item(self,
                                     "'{}' passband ({}) with extinction needs to be updated for fixed UV extinction coefficients.  Run phoebe.list_passband_online_history('{}') to get a list of available changes and phoebe.update_passband('{}') or phoebe.update_all_passbands() to update.".format(pb, pbparam.twig, pb, pb),
                                     [pbparam, self.get_parameter(qualifier='ebv', context='system', **_skip_filter_checks)],
@@ -3731,15 +3751,14 @@ class Bundle(ParameterSet):
 
                 if atm not in installed_pbs.get(pb, {}).get('atms', []):
                     if atm in online_pbs.get(pb, {}).get('atms', []):
-                        missing_pb_content += ['{}:Inorm'.format(atm)]
+                        missing_pb_content += ['{}:Imu'.format(atm)]
                     else:
                         report.add_item(self,
                                         "'{}' passband ({}) does not support atm='{}' ({}).".format(pb, pbparam.twig, atm, atmparam.twig),
                                         [pbparam, atmparam],
                                         True)
 
-                for check,content in [(pb_needs_Inorm, '{}:Inorm'.format(atm)),
-                                      (pb_needs_Imu and atm not in ['extern_planckint', 'extern_atmx', 'blackbody'], '{}:Imu'.format(atm)),
+                for check,content in [(pb_needs_Imu and atm not in ['extern_planckint', 'extern_atmx', 'blackbody'], '{}:Imu'.format(atm)),
                                       (pb_needs_ld and atm not in ['extern_planckint', 'extern_atmx', 'blackbody'], '{}:ld'.format(atm)),
                                       (pb_needs_ldint and atm not in ['extern_planckint', 'extern_atmx', 'blackbody'], '{}:ldint'.format(atm)),
                                       (pb_needs_ext, '{}:ext'.format(atm)),
@@ -3788,7 +3807,7 @@ class Bundle(ParameterSet):
                         logger.warning("updating installed {} passband (ignoring timestamp mismatch) to include content={}".format(pb, missing_pb_content))
 
                     try:
-                        update_passband(pb, content=missing_pb_content)
+                        passbands.update_passband(pb, content=missing_pb_content)
                     except IOError:
                         report.add_item(self,
                                         'Attempt to update {} passband for the {} tables failed.  Check internet connection, wait for tables.phoebe-project.org to come back online, or try another passband.'.format(pb, missing_pb_content),
@@ -3888,6 +3907,18 @@ class Bundle(ParameterSet):
                                         True, 'run_compute')
                     # other compute backends ignore bolometric limb-darkening
 
+            # issue #1126: bolometric passband is unreliable for hot stars using
+            # ld_mode_bol='lookup', but reliable for Tremblay/TMAP grids.
+            if self.get_value(qualifier='teff', component=component, context='component', unit=u.K, **_skip_filter_checks) >= 10000 and self.get_value(qualifier='ld_mode_bol', component=component, context='component', **_skip_filter_checks) == 'lookup':
+                for compute in computes:
+                    atm = self.get_value(qualifier='atm', component=component, compute=compute, context='compute', **_skip_filter_checks)
+                    if atm not in ['tremblay', 'tmap_sdO', 'tmap_DA', 'tmap_DO', 'tmap_DAO']:
+                        report.add_item(self,
+                                        "ld_mode_bol of 'lookup' uses a bolometric passband which is not reliable for hot stars.  Consider using ld_mode_bol of manual and providing ld_coeffs instead.",
+                                        [self.get_parameter(qualifier='teff', component=component, context='component', **_skip_filter_checks),
+                                         self.get_parameter(qualifier='ld_mode_bol', component=component, context='component', **_skip_filter_checks),
+                                         self.get_parameter(qualifier='atm', component=component, compute=compute, context='compute', **_skip_filter_checks)],
+                                        False, 'run_compute')
 
             for dataset in self.filter(context='dataset', kind=['lc', 'rv'], check_default=True).datasets:
                 if dataset=='_default':
@@ -3931,7 +3962,7 @@ class Bundle(ParameterSet):
                                             True, 'run_compute')
                         else:
                             atm = self.get_value(qualifier='atm', component=component, compute=compute, context='compute', atm=kwargs.get('atm', None), **_skip_filter_checks)
-                            if atm not in ['ck2004', 'phoenix']:
+                            if atm not in ['ck2004', 'phoenix', 'tmap_sdO', 'tmap_DA', 'tmap_DAO', 'tmap_DO', 'tremblay']:
                                 if 'ck2004' in self.get_parameter(qualifier='atm', component=component, compute=compute, context='compute', atm=kwargs.get('atm', None), **_skip_filter_checks).choices:
                                     report.add_item(self,
                                                     "ld_mode='interp' not supported by atm='{}'.  Either change atm@{}@{} or ld_mode@{}@{}.".format(atm, component, compute, component, dataset),
@@ -4021,6 +4052,56 @@ class Bundle(ParameterSet):
                                     self.filter(qualifier='pblum_method', compute=compute, context='compute', **_skip_filter_checks),
                                     True, 'run_compute')
 
+                # check abun and loghefrac values are consistent with the atmosphere
+                if atm in models._atmtable:
+                    atm_cls = models._atmtable[atm]
+                    for axis_name, qualifier in [('abuns', 'abun'), ('loghefracs', 'loghefrac')]:
+                        value = self.get_value(qualifier=qualifier, component=component, context='component', default=0.0, **_skip_filter_checks)
+                        atm_param = self.get_parameter(qualifier='atm', component=component, compute=compute, context='compute', **_skip_filter_checks)
+                        comp_param = self.filter(qualifier=qualifier, component=component, context='component', **_skip_filter_checks)
+
+                        if atm_cls.has_axis(axis_name):
+                            # atmosphere supports this axis (either interpolated or fixed)
+                            if axis_name in atm_cls.assumed_axes:
+                                # axis is fixed - check if value matches the fixed value
+                                fixed_val = atm_cls.assumed_axes[axis_name]
+                                if value != fixed_val:
+                                    report.add_item(self,
+                                                    "{}@{}={} but atm@{}@{}='{}' assumes {}={}.".format(qualifier, component, value, component, compute, atm, qualifier, fixed_val),
+                                                    comp_param.to_list() + [atm_param],
+                                                    True, 'run_compute')
+                            else:
+                                # axis is interpolated - check if value is within range
+                                try:
+                                    # use the axis range stored in the installed passband if
+                                    # available, otherwise the model atmosphere defaults:
+                                    axis_limits = None
+                                    if pb in passbands.list_installed_passbands() and axis_name in atm_cls.basic_axis_names:
+                                        pb_ndp = passbands.get_passband(pb).ndp.get(atm)
+                                        if pb_ndp is not None:
+                                            pb_axis = pb_ndp.axes[atm_cls.basic_axis_names.index(axis_name)]
+                                            axis_limits = (pb_axis[0], pb_axis[-1])
+                                    if axis_limits is None:
+                                        axis_limits = atm_cls.get_axis_limits(axis_name)
+                                    if axis_limits is not None:
+                                        axis_min, axis_max = axis_limits
+                                        if value < axis_min or value > axis_max:
+                                            report.add_item(self,
+                                                            "{}@{}={} is outside the range [{}, {}] supported by atm@{}@{}='{}' for passband '{}'.".format(qualifier, component, value, axis_min, axis_max, component, compute, atm, pb),
+                                                            comp_param.to_list() + [atm_param, dataset_ps.get_parameter(qualifier='passband', **_skip_filter_checks)],
+                                                            True, 'run_compute')
+                                    # else: axis exists but limits unknown (e.g., external atmosphere) - skip validation
+                                except Exception:
+                                    # passband may not be loaded or available - skip this check
+                                    pass
+                        else:
+                            # atmosphere does not support this axis (WARNING)
+                            if value != 0.0:
+                                report.add_item(self,
+                                                "{}@{}={} but atm@{}@{}='{}' does not support {}.  The set value will be ignored.".format(qualifier, component, value, component, compute, atm, qualifier),
+                                                comp_param.to_list() + [atm_param],
+                                                False, 'run_compute')
+
 
         def _get_proj_area(comp):
             if self.hierarchy.get_kind_of(comp)=='envelope':
@@ -4036,10 +4117,12 @@ class Bundle(ParameterSet):
 
 
         for compute in computes:
-            compute_kind = self.get_compute(compute=compute, **_skip_filter_checks).kind
+            compute_ps = self.get_compute(compute=compute, **_skip_filter_checks)
+            compute_kind = compute_ps.kind
 
             gps = self.filter(kind=['gp_celerite2','gp_sklearn'], context='feature', **_skip_filter_checks).features
             compute_enabled_gps = self.filter(qualifier='enabled', compute=compute, feature=gps, value=True, **_skip_filter_checks).features
+            compute_enabled_features = self.filter(qualifier='enabled', compute=compute, value=True, **_skip_filter_checks).features
             compute_enabled_datasets = self.filter(qualifier='enabled', dataset=self.datasets, value=True, **_skip_filter_checks).datasets
             compute_enabled_datasets_with_gps = [ds for ds in self.filter(feature=compute_enabled_gps, **_skip_filter_checks).datasets if ds in compute_enabled_datasets]
 
@@ -4119,6 +4202,16 @@ class Bundle(ParameterSet):
                                              error, 'run_compute')
                 else:
                     raise ValueError("{} could not be found in distributions or solutions".format(dist_or_solution))
+
+            for feature in compute_enabled_features:
+                feature_ps = self.get_feature(feature=feature, **_skip_filter_checks)
+                feature_cls = self.get_feature_code(feature=feature, instantiate=False)
+                for item in feature_cls.run_checks_compute(b=self, feature_ps=feature_ps, compute_ps=compute_ps):
+                    report.add_item(self,
+                                    item.get('msg'),
+                                    item.get('params', []),
+                                    item.get('is_error', False),
+                                    'run_compute')
 
             if len(compute_enabled_gps):
                 # check for time-dependency issues with GPs
@@ -4222,6 +4315,44 @@ class Bundle(ParameterSet):
                                     "all (or no) components must use mesh_method='wd'.",
                                     self.filter(qualifier='mesh_method', compute=compute, force_ps=True, check_default=True, check_visible=False).to_list()+addl_parameters,
                                     True, 'run_compute')
+
+            # distortion_method='none' builds no mesh for that component, so it
+            # can neither contribute flux nor act as the luminosity reference
+            if compute_kind == 'phoebe':
+                distortion_method_params = self.filter(qualifier='distortion_method', compute=compute, context='compute', **_skip_filter_checks).to_list()
+                meshables = self.hierarchy.get_meshables()
+                # NOTE: mesh_method='wd' ignores distortion_method and always
+                # meshes as roche (see universe.System.from_bundle), so a stale
+                # 'none' left over from marching must not be flagged here
+                meshless_components = [p.component for p in distortion_method_params
+                                       if p.component in meshables and
+                                       p.get_value(distortion_method=kwargs.get('distortion_method', None)) == 'none' and
+                                       self.get_value(qualifier='mesh_method', component=p.component, compute=compute, context='compute', mesh_method=kwargs.get('mesh_method', None), default='marching', **_skip_filter_checks) != 'wd']
+
+                if len(meshless_components):
+                    # datasets whose synthetics require integrating over a mesh
+                    # (dynamical RVs and orbits do not, so they remain valid)
+                    mesh_dependent_datasets = self.filter(dataset=compute_enabled_datasets, kind=['lc', 'lp', 'mesh'], context='dataset', **_skip_filter_checks).datasets
+                    mesh_dependent_datasets += [ds for ds in self.filter(dataset=compute_enabled_datasets, kind='rv', context='dataset', **_skip_filter_checks).datasets
+                                                if 'flux-weighted' in [p.get_value(rv_method=kwargs.get('rv_method', None)) for p in
+                                                                       self.filter(qualifier='rv_method', compute=compute, dataset=ds, context='compute', **_skip_filter_checks).to_list()]]
+
+                    if len(mesh_dependent_datasets):
+                        if not len([c for c in meshables if c not in meshless_components]):
+                            report.add_item(self,
+                                            "distortion_method='none' for all components in compute='{}', so no mesh is created and datasets {} cannot be computed.".format(compute, mesh_dependent_datasets),
+                                            distortion_method_params+addl_parameters,
+                                            True, 'run_compute')
+                        else:
+                            for pblum_component_param in self.filter(qualifier='pblum_component', dataset=mesh_dependent_datasets, context='dataset', **_skip_filter_checks).to_list():
+                                dataset = pblum_component_param.dataset
+                                if self.get_value(qualifier='pblum_mode', dataset=dataset, context='dataset', **_skip_filter_checks) != 'component-coupled':
+                                    continue
+                                if pblum_component_param.get_value() in meshless_components:
+                                    report.add_item(self,
+                                                    "pblum_component='{}' for dataset='{}' has distortion_method='none' in compute='{}', so it has no luminosity to couple to and all fluxes would be scaled to zero.".format(pblum_component_param.get_value(), dataset, compute),
+                                                    [pblum_component_param]+distortion_method_params+addl_parameters,
+                                                    True, 'run_compute')
 
             # estimate if any body is smaller than any other body's triangles, using a spherical assumption
             if compute_kind=='phoebe' and 'wd' not in mesh_methods:
@@ -4665,7 +4796,23 @@ class Bundle(ParameterSet):
                                         ]+addl_parameters,
                                         True, 'run_solver')
 
-                    if not fit_parameter.is_visible:
+                    # check if fitting abun/loghefrac when it's a fixed value in the atmosphere
+                    # (do this before the visibility check to avoid issues with visible_if_parameters)
+                    if fit_parameter.qualifier in ['abun', 'loghefrac'] and 'compute' in solver_ps.qualifiers:
+                        component = fit_parameter.component
+                        axis_name = 'abuns' if fit_parameter.qualifier == 'abun' else 'loghefracs'
+                        atm = self.get_value(qualifier='atm', component=component, compute=compute, context='compute', atm=kwargs.get('atm', None), **_skip_filter_checks)
+                        if atm in models._atmtable:
+                            atm_cls = models._atmtable[atm]
+                            if not atm_cls.has_axis(axis_name) or axis_name in atm_cls.assumed_axes:
+                                report.add_item(self,
+                                                "fit_parameters contains '{}' but atm@{}@{}='{}' does not support interpolating over {}.  Fitting this parameter will have no effect.".format(twig, component, compute, atm, fit_parameter.qualifier),
+                                                [solver_ps.get_parameter(qualifier='fit_parameters', **_skip_filter_checks),
+                                                 self.get_parameter(qualifier='atm', component=component, compute=compute, context='compute', **_skip_filter_checks)
+                                                ]+addl_parameters,
+                                                True, 'run_solver')
+
+                    elif not fit_parameter.is_visible:
                         report.add_item(self,
                                         "fit_parameters contains the invisible parameter '{}'".format(twig),
                                         [solver_ps.get_parameter(qualifier='fit_parameters', **_skip_filter_checks)]
@@ -4756,7 +4903,23 @@ class Bundle(ParameterSet):
                                             ]+addl_parameters,
                                             True, 'run_solver')
 
-                        if not ref_param.is_visible:
+                        # check if fitting abun/loghefrac when it's a fixed value in the atmosphere
+                        # (do this before the visibility check to avoid issues with visible_if_parameters)
+                        if ref_param.qualifier in ['abun', 'loghefrac'] and 'compute' in solver_ps.qualifiers:
+                            component = ref_param.component
+                            axis_name = 'abuns' if ref_param.qualifier == 'abun' else 'loghefracs'
+                            atm = self.get_value(qualifier='atm', component=component, compute=compute, context='compute', atm=kwargs.get('atm', None), **_skip_filter_checks)
+                            if atm in models._atmtable:
+                                atm_cls = models._atmtable[atm]
+                                if not atm_cls.has_axis(axis_name) or axis_name in atm_cls.assumed_axes:
+                                    report.add_item(self,
+                                                    "{} is included in init_from='{}' but atm@{}@{}='{}' does not support interpolating over {}.  Fitting this parameter will have no effect.".format(ref_param.twig, dist_or_solution, component, compute, atm, ref_param.qualifier),
+                                                    [solver_ps.get_parameter(qualifier='init_from', **_skip_filter_checks),
+                                                     self.get_parameter(qualifier='atm', component=component, compute=compute, context='compute', **_skip_filter_checks)
+                                                    ]+addl_parameters,
+                                                    True, 'run_solver')
+
+                        elif not ref_param.is_visible:
                             report.add_item(self,
                                             "{} is not a visible parameter, so cannot be included in init_from='{}'.".format(ref_param.twig, dist_or_solution),
                                             [solver_ps.get_parameter(qualifier='init_from', **_skip_filter_checks)]
@@ -4794,11 +4957,27 @@ class Bundle(ParameterSet):
                                              ]+addl_parameters,
                                              True, 'run_solver')
 
-                        if not ref_param.is_visible:
+                        # check if fitting abun/loghefrac when it's a fixed value in the atmosphere
+                        # (do this before the visibility check to avoid issues with visible_if_parameters)
+                        if param.qualifier in ['abun', 'loghefrac'] and 'compute' in solver_ps.qualifiers:
+                            component = param.component
+                            axis_name = 'abuns' if param.qualifier == 'abun' else 'loghefracs'
+                            atm = self.get_value(qualifier='atm', component=component, compute=compute, context='compute', atm=kwargs.get('atm', None), **_skip_filter_checks)
+                            if atm in models._atmtable:
+                                atm_cls = models._atmtable[atm]
+                                if not atm_cls.has_axis(axis_name) or axis_name in atm_cls.assumed_axes:
+                                    report.add_item(self,
+                                                    "{} is included in init_from='{}' but atm@{}@{}='{}' does not support interpolating over {}.  Fitting this parameter will have no effect.".format(param.twig, dist_or_solution, component, compute, atm, param.qualifier),
+                                                    [solver_ps.get_parameter(qualifier='init_from', **_skip_filter_checks),
+                                                     self.get_parameter(qualifier='atm', component=component, compute=compute, context='compute', **_skip_filter_checks)
+                                                    ]+addl_parameters,
+                                                    True, 'run_solver')
+
+                        elif not param.is_visible:
                             report.add_item(self,
-                                            "{} is not a visible parameter, so cannot be included in init_from='{}'.".format(ref_param.twig, dist_or_solution),
+                                            "{} is not a visible parameter, so cannot be included in init_from='{}'.".format(param.twig, dist_or_solution),
                                             [solver_ps.get_parameter(qualifier='init_from', **_skip_filter_checks)]
-                                            +ref_param.visible_if_parameters.filter(check_visible=True).to_list()
+                                            +param.visible_if_parameters.filter(check_visible=True).to_list()
                                             +addl_parameters,
                                              True, 'run_solver')
 
@@ -5317,13 +5496,16 @@ class Bundle(ParameterSet):
                          'Andras (2012)': 'https://ui.adsabs.harvard.edu/abs/2012MNRAS.420.1630P',
                          'Maxted (2016)': 'https://ui.adsabs.harvard.edu/abs/2016A%26A...591A.111M',
                          'Foreman-Mackey et al. (2013)': 'https://ui.adsabs.harvard.edu/abs/2013PASP..125..306F',
+                         'Reindl et al. (2016)': 'https://ui.adsabs.harvard.edu/abs/2016A%26A...587A.101R',
+                         'Reindl et al. (2023)': 'https://ui.adsabs.harvard.edu/abs/2023A%26A...677A..29R',
                          'Speagle (2020)': 'https://ui.adsabs.harvard.edu/abs/2020MNRAS.493.3132S',
                          'Skilling (2004)': 'https://ui.adsabs.harvard.edu/abs/2004AIPC..735..395S',
                          'Skilling (2006)': 'https://projecteuclid.org/euclid.ba/1340370944',
                          'Foreman-Mackey et al. (2017)': 'https://ui.adsabs.harvard.edu/abs/2017AJ....154..220F',
                          'Prsa et al. (2008)': 'https://ui.adsabs.harvard.edu/abs/2008ApJ...687..542P',
-                         'Kochoska et al. (in prep)': 'https://phoebe-project.org/publications/2022Kochoska+',
                          'scikit-learn': 'https://scikit-learn.org/stable/about.html#citing-scikit-learn',
+                         'Tremblay & Bergeron (2009)': 'https://ui.adsabs.harvard.edu/abs/2009ApJ...696.1755T',
+                         'Jones et al. (2026)': 'https://phoebe-project.org/publications/2026Jones+',
                         }
 
         # ref: [reasons] pairs
@@ -5359,10 +5541,8 @@ class Bundle(ParameterSet):
                 recs = _add_reason(recs, 'astropy', 'astropy.timeseries for periodograms')
             elif solver_kind in ['lc_geometry', 'rv_geometry']:
                 recs = _add_reason(recs, 'Conroy et al. (2020)', '{} solver initially introduced in PHOEBE'.format(solver_kind))
-                recs = _add_reason(recs, 'Kochoska et al. (in prep)', '{} solver updates'.format(solver_kind))
             elif solver_kind == 'ebai':
                 recs = _add_reason(recs, 'Conroy et al. (2020)', 'ebai solver initially introduced in PHOEBE')
-                recs = _add_reason(recs, 'Kochoska et al. (in prep)', 'ebai solver updates')
                 ebai_method = self.get_value(qualifier='ebai_method', solver=solver, **_skip_filter_checks)
                 if solver_kind == 'knn':
                     recs = _add_reason(recs, 'scikit-learn', 'knn implementation for ebai solver')
@@ -5379,10 +5559,7 @@ class Bundle(ParameterSet):
                 recs = _add_reason(recs, 'Skilling (2004)', 'nested sampling: dynesty solver backend')
                 recs = _add_reason(recs, 'Skilling (2006)', 'nested sampling: dynesty solver backend')
             elif solver_kind == 'differential_evolution':
-                recs = _add_reason(recs, 'Kochoska et al. (in prep)', 'differential_evolution solver introduced in PHOEBE')
-                recs = _add_reason('numpy/scipy', '{} solver uses scipy.optimize.differential_evolution'.format(solver_kind))
-            elif solver_kind == 'differential_corrections':
-                recs = _add_reason(recs, 'Kochoska et al. (in prep)', 'differential_corrections solver introduced in PHOEBE')
+                recs = _add_reason(recs, 'numpy/scipy', '{} solver uses scipy.optimize.differential_evolution'.format(solver_kind))
 
 
         # check for presence of datasets that require PHOEBE releases
@@ -5400,7 +5577,7 @@ class Bundle(ParameterSet):
         # provide any references from passband tables
         for pb_param in self.filter(qualifier='passband', dataset=datasets, component=self.hierarchy.get_stars()).to_list():
             pbname = pb_param.get_value()
-            pb = get_passband(pb)
+            pb = passbands.get_passband(pb)
             if pb.reference is not None:
                 recs = _add_reason(recs, pb.reference, '{} passband'.format(pbname))
 
@@ -5411,8 +5588,19 @@ class Bundle(ParameterSet):
                 recs = _add_reason(recs, 'Castelli & Kurucz (2004)', 'ck2004 atmosphere tables')
             elif atmname == 'phoenix':
                 recs = _add_reason(recs, 'Husser et al. (2013)', 'phoenix atmosphere tables')
+                recs = _add_reason(recs, 'Jones et al. (2026)', 'phoenix atmosphere tables included in PHOEBE')
+            elif atmname == 'tmap_sdO':
+                recs = _add_reason(recs, 'Reindl et al. (2016)', 'TMAP atmosphere tables')
+                recs = _add_reason(recs, 'Jones et al. (2026)', 'TMAP atmosphere tables included in PHOEBE')
+            elif atmname in ['tmap_DA', 'tmap_DAO', 'tmap_DO']:
+                recs = _add_reason(recs, 'Reindl et al. (2023)', 'TMAP atmosphere tables')
+                recs = _add_reason(recs, 'Jones et al. (2026)', 'TMAP atmosphere tables included in PHOEBE')
             elif atmname in ['extern_planckint', 'extern_atmx']:
                 recs = _add_reason(recs, 'Prsa & Zwitter (2005)', '{} atmosphere tables'.format(atmname))
+            elif atmname == 'tremblay':
+                recs = _add_reason(recs, 'Tremblay & Bergeron (2009)', 'Tremblay atmosphere tables')
+                recs = _add_reason(recs, 'Jones et al. (2026)', 'Tremblay atmosphere tables included in PHOEBE')
+
 
         for atm_param in self.filter(qualifier='ld_coeffs_source', component=self.hierarchy.get_stars()).to_list():
             atmname = atm_param.get_value()
@@ -5420,13 +5608,27 @@ class Bundle(ParameterSet):
                 recs = _add_reason(recs, 'Castelli & Kurucz (2004)', 'ck2004 atmosphere tables for limb-darkening interpolation')
             elif atmname == 'phoenix':
                 recs = _add_reason(recs, 'Husser et al. (2013)', 'phoenix atmosphere tables for limb-darkening interpolation')
+                recs = _add_reason(recs, 'Jones et al. (2026)', 'phoenix atmosphere tables included in PHOEBE')
+            elif atmname == 'tmap_sdO':
+                recs = _add_reason(recs, 'Reindl et al. (2016)', 'TMAP atmosphere tables')
+                recs = _add_reason(recs, 'Jones et al. (2026)', 'TMAP atmosphere tables included in PHOEBE')
+            elif atmname in ['tmap_DA', 'tmap_DAO', 'tmap_DO']:
+                recs = _add_reason(recs, 'Reindl et al. (2023)', 'TMAP atmosphere tables')
+                recs = _add_reason(recs, 'Jones et al. (2026)', 'TMAP atmosphere tables included in PHOEBE')
+            elif atmname == 'tremblay':
+                recs = _add_reason(recs, 'Tremblay & Bergeron (2009)', 'Tremblay atmosphere tables')
+                recs = _add_reason(recs, 'Jones et al. (2026)', 'Tremblay atmosphere tables included in PHOEBE')
+
+        # cite extrapolation/blending methods when atmosphere grids are used off-grid
+        for extrap_param in self.filter(qualifier=['atm_extrapolation_method', 'ld_extrapolation_method'], compute=computes).to_list():
+            if extrap_param.get_value() != 'none':
+                recs = _add_reason(recs, 'Jones et al. (2026)', 'atmosphere extrapolation/blending')
+                break
 
         # provide any references from features
         if len(self.filter(context='feature', kind='gp_sklearn').features):
-            recs = _add_reason(recs, 'Kochoska et al. (in prep)', 'sklearn GPs introduced in PHOEBE')
             recs = _add_reason(recs, 'scikit-learn', 'scikit-learn for gaussian processes')
         if len(self.filter(context='feature', kind='gp_celerite2').features):
-            recs = _add_reason(recs, 'Kochoska et al. (in prep)', 'celerite2 GPs introduced in PHOEBE')
             recs = _add_reason(recs, 'Foreman-Mackey et al., (2017)', 'celerite2 for gaussian processes')
         # provide references from dependencies
         recs = _add_reason(recs, 'numpy/scipy', 'numpy/scipy dependency within PHOEBE')
@@ -5602,16 +5804,27 @@ class Bundle(ParameterSet):
         * ValueError: if `dataset` is required but it not provided or is of the
             wrong kind.
         """
-        func = _get_add_func(_feature, kind)
+        if isclass(kind) and issubclass(kind, BaseFeature):
+            func = kind.create_feature_parameters
+            kind_name = kind.__name__
+            custom_feature = True
+        else:
+            func = _get_add_func(_feature, kind, return_none_if_not_found=True)
+            if isinstance(kind, str):
+                kind_name = kind
+            else:
+                kind_name = func.__name__
+            custom_feature = False
+
 
         if kwargs.get('feature', False) is None:
             # then we want to apply the default below, so let's pop for now
             _ = kwargs.pop('feature')
 
         kwargs.setdefault('feature',
-                          self._default_label(func.__name__,
+                          self._default_label(kind_name,
                                               **{'context': 'feature',
-                                                 'kind': func.__name__}))
+                                                 'kind': kind_name}))
 
         self._check_label(kwargs['feature'], allow_overwrite=kwargs.get('overwrite', False))
 
@@ -5623,8 +5836,11 @@ class Bundle(ParameterSet):
         else:
             component_kind = None
 
-        if not _feature._component_allowed_for_feature(func.__name__, component_kind):
-            raise ValueError("{} does not support component with kind {}".format(func.__name__, component_kind))
+        if component is not None and dataset is not None:
+            raise ValueError("feature can only be attached to either a component or a dataset, not both")
+
+        if not _feature._component_allowed_for_feature(kind, component_kind):
+            raise ValueError("{} does not support component with kind {}".format(kind_name, component_kind))
 
         if dataset is not None:
             if dataset not in self.datasets:
@@ -5634,16 +5850,24 @@ class Bundle(ParameterSet):
         else:
             dataset_kind = None
 
-        if not _feature._dataset_allowed_for_feature(func.__name__, dataset_kind):
-            raise ValueError("{} does not support dataset with kind {}".format(func.__name__, dataset_kind))
+        if not _feature._dataset_allowed_for_feature(kind, dataset_kind):
+            raise ValueError("{} does not support dataset with kind {}".format(kind_name, dataset_kind))
 
+        # NOTE: kwargs is guaranteed to include feature, which is a required argument to func
         params, constraints = func(**kwargs)
+
+        if custom_feature:
+            # then add another parameter that stores the class to run the feature itself
+            params += [CodeParameter(qualifier='custom_code', value=kind, readonly=True)]
+        # TODO: this may need to be more flexible in the future for features on solvers, etc
+        feature_type = 'component' if component_kind is not None else 'dataset'
+        params += [StringParameter(qualifier='feature_type', visible_if='False', value=feature_type, readonly=True)]
 
         metawargs = {'context': 'feature',
                      'component': component,
                      'dataset': dataset,
                      'feature': kwargs['feature'],
-                     'kind': func.__name__}
+                     'kind': kind_name}
 
         if kwargs.get('overwrite', False):
             overwrite_ps = self.remove_feature(feature=kwargs['feature'], during_overwrite=True)
@@ -5693,6 +5917,33 @@ class Bundle(ParameterSet):
                 raise ValueError("feature='{}' not found".format(feature))
         kwargs['context'] = 'feature'
         return self.filter(**kwargs)
+
+    def get_feature_code(self, feature=None, instantiate=True, **kwargs):
+        """
+        Get the instantiated object (or non-instantiated class) containing the logic to run a feature.
+
+        See also:
+        * <phoebe.frontend.bundle.Bundle.get_feature>
+
+        Arguments
+        ---------
+        * `feature`: (string, optional, default=None): the name of the feature
+        * `instantiate`: (bool, optional, default=True): whether to intstantiate the object
+            or return the class
+        * `**kwargs`: any other tags to do the filtering (excluding feature and context)
+
+        Returns:
+        * (obj): the object that implements the feature logic
+        """
+        feature_ps = self.get_feature(feature=feature, **kwargs)
+        if 'custom_code' in feature_ps.qualifiers:
+            cls = feature_ps.get_value(qualifier='custom_code', check_visible=False, check_default=False)
+        else:
+            cls = _feature._feature_classes.get(feature_ps.kind)
+        if instantiate:
+            return cls._from_bundle(self, feature_ps)
+        else:
+            return cls
 
     @send_if_client
     def remove_feature(self, feature=None, return_changes=False, **kwargs):
@@ -8920,7 +9171,7 @@ class Bundle(ParameterSet):
             else:
                 logger.info("require conditions using multiprocessing with {} procs".format(conf.multiprocessing_nprocs))
                 # print("*** require conditions using multiprocessing with {} procs".format(conf.multiprocessing_nprocs))
-                pool = _pool.MultiPool(processes=conf._multiprocessing_nprocs)
+                pool = _pool.MultiPool(processes=conf.multiprocessing_nprocs)
                 is_master = True
 
             if is_master:
@@ -10238,32 +10489,48 @@ class Bundle(ParameterSet):
                     passband = self.get_value(qualifier='passband', dataset=ldcs_param.dataset, context='dataset', **_skip_filter_checks)
 
                 atm = self.get_value(qualifier='atm', compute=compute, component=ldcs_param.component, default='ck2004', atm=kwargs.get('atm', None), **_skip_filter_checks)
-
                 if ldcs == 'auto':
-                    if atm in ['extern_atmx', 'extern_planckint', 'blackbody']:
-                        ldcs = 'ck2004'
-                    else:
-                        ldcs = atm
+                    # in case we have blackbody or extern atmospheres, we default to
+                    # ck2004, otherwise we match the original atm:
+                    atm_class = models._atmtable[atm]
+                    ldcs = 'ck2004' if atm_class.external or not hasattr(atm_class, 'mus') else atm
 
-                pb = get_passband(passband, content='{}:ld'.format(ldcs))
+                pb = passbands.get_passband(passband, content=f'{ldcs}:ld')
                 teff = self.get_value(qualifier='teff', component=ldcs_param.component, context='component', unit='K', **_skip_filter_checks)
                 logg = self.get_value(qualifier='logg', component=ldcs_param.component, context='component', **_skip_filter_checks)
-                abun = self.get_value(qualifier='abun', component=ldcs_param.component, context='component', **_skip_filter_checks)
+
+                # NOTE: only compute_ps.kind == 'phoebe' defines this parameter, so for
+                # all other backends that do not have this parameter, the following
+                # expression will default to 'none'.
+                ld_extrapolation_method = compute_ps.get_value(qualifier='ld_extrapolation_method', component=ldcs_param.component, default='none', **_skip_filter_checks)
+
                 if is_bol:
-                    photon_weighted = False
+                    intens_weighting = 'energy'
                 else:
-                    photon_weighted = self.get_value(qualifier='intens_weighting', dataset=ldcs_param.dataset, context='dataset', check_visible=False) == 'photon'
+                    intens_weighting = self.get_value(qualifier='intens_weighting', dataset=ldcs_param.dataset, context='dataset', check_visible=False)
                 logger.info("{} ld_coeffs lookup for dataset='{}' component='{}' passband='{}' from ld_coeffs_source='{}'".format(ld_func, ldcs_param.dataset, ldcs_param.component, passband, ldcs))
-                logger.debug("pb.interpole_ld_coeffs(teff={} logg={}, abun={}, ld_coeffs={} ld_func={} photon_weighted={})".format(teff, logg, abun, ldcs, ld_func, photon_weighted))
-                try:
-                    ld_coeffs = pb.interpolate_ldcoeffs(teff, logg, abun, ldcs, ld_func, photon_weighted)
-                except ValueError as err:
-                    if str(err).split(":")[0] == 'Atmosphere parameters out of bounds':
-                        # let's override with a more helpful error message
-                        logger.warning(str(err))
-                        raise ValueError("Could not lookup ld_coeffs for {}.  Try changing ld_coeffs_source{} to a table that covers a sufficient range of values or set ld_mode{} to 'manual' and manually provide coefficients via ld_coeffs{}. Enable 'warning' logger to see out-of-bound arrays.".format(ldcs_param.twig, bol_suffix, bol_suffix, bol_suffix))
-                    else:
-                        raise err
+
+                # TODO: generalize this further (some have neither and so should be able to handle not passing either)
+                ldatm = models._atmtable[ldcs]
+                if ldatm.has_axis('loghefracs'):
+                    loghefrac = self.get_value(qualifier='loghefrac', component=ldcs_param.component, context='component', **_skip_filter_checks)
+                    query_cols = ('teffs', 'loggs', 'loghefracs')
+                    query_pts = np.array(((teff, logg, loghefrac),))
+                    logger.debug(f"pb.interpolate_ldcoeffs({teff=} {logg=}, {loghefrac=}, {ldcs=} {ld_func=} {intens_weighting=})")
+                else:
+                    abun = self.get_value(qualifier='abun', component=ldcs_param.component, context='component', **_skip_filter_checks)
+                    query_cols = ('teffs', 'loggs', 'abuns')
+                    query_pts = np.array(((teff, logg, abun),))
+                    logger.debug(f"pb.interpolate_ldcoeffs({teff=} {logg=}, {abun=}, {ldcs=} {ld_func=} {intens_weighting=})")
+
+                query = passbands.InterpQuery(cols=query_cols, pts=query_pts)
+                ld_coeffs = pb.interpolate_ldcoeffs(
+                    query=query,
+                    ldatm=ldatm,
+                    ld_func=ld_func,
+                    intens_weighting=intens_weighting,
+                    ld_extrapolation_method=ld_extrapolation_method
+                ).get_interpolated_values()[0]
 
                 # NOTE: these may return nans... if so, run_checks will handle the error
 
@@ -10343,7 +10610,7 @@ class Bundle(ParameterSet):
         # subset can have repeated entries; return unique occurrences:     
         return list(set(subset))
 
-    def compute_l3s(self, compute=None, use_pbfluxes={},
+    def compute_l3s(self, compute=None, model=None, use_pbfluxes={},
                    set_value=False, **kwargs):
         """
         Compute third lights (`l3`) that will be applied to the system from
@@ -10360,6 +10627,9 @@ class Bundle(ParameterSet):
         ------------
         * `compute` (string, optional, default=None): label of the compute
             options (not required if only one is attached to the bundle).
+        * `model` (string, optional, default=None): label of the model to use
+            for scaling fluxes for any cases where `pblum_mode='dataset-scaled'`.
+            Required if any dataset has `pblum_mode='dataset-scaled'`.
         * `dataset` (string or list of strings, optional): label of the
             dataset(s) requested.  If not provided, will be provided for all
             datasets in which an `l3_mode` Parameter exists.
@@ -10383,6 +10653,11 @@ class Bundle(ParameterSet):
         * (dict) computed l3s in a dictionary with keys formatted as
             l3@dataset or l3_frac@dataset and the l3 (as quantity objects
             with units of W/m**2) or l3_frac (as unitless floats).
+
+        Raises
+        ----------
+        * ValueError: if any dataset has `pblum_mode='dataset-scaled'` and
+            `model` is not provided.
         """
         logger.debug("b.compute_l3s")
 
@@ -10404,11 +10679,20 @@ class Bundle(ParameterSet):
 
         datasets_need_pbflux = [d for d in datasets if d not in use_pbfluxes.keys()]
         if len(datasets_need_pbflux):
-            _, _, _, _, compute_pblums_pbfluxes = self.compute_pblums(compute=compute, dataset=datasets_need_pbflux, ret_structured_dicts=True, **kwargs)
+            for dataset in datasets_need_pbflux:
+                pblum_mode = self.get_value(qualifier='pblum_mode', dataset=dataset, default='absolute', **_skip_filter_checks)
+                if pblum_mode == 'dataset-scaled' and model is None:
+                    raise ValueError(f"pblum_mode='dataset-scaled' for dataset='{dataset}' requires model to be provided for accurate l3 conversion. Call compute_l3s(model='your_model') after run_compute.")
+            _, _, _, _, compute_pblums_pbfluxes = self.compute_pblums(compute=compute, model=model, dataset=datasets_need_pbflux, ret_structured_dicts=True, **kwargs)
             for dataset in datasets_need_pbflux:
                 use_pbfluxes[dataset] = compute_pblums_pbfluxes.get(dataset)
 
-        elif not kwargs.get('skip_checks', False):
+        if model is not None and len(use_pbfluxes):
+            datasets_with_pbfluxes = [d for d in datasets if d in use_pbfluxes.keys() and d not in datasets_need_pbflux]
+            if len(datasets_with_pbfluxes):
+                logger.warning(f'both model and use_pbfluxes provided for datasets {datasets_with_pbfluxes}; use_pbfluxes will be used and model will be ignored for these datasets')
+
+        if not kwargs.get('skip_checks', False):
             report = self.run_checks_compute(compute=compute,
                                              run_checks_server=False,
                                              allow_skip_constraints=False,
@@ -10620,6 +10904,8 @@ class Bundle(ParameterSet):
         pblum_method = kwargs.pop('pblum_method', compute_ps.get_value(qualifier='pblum_method', default='phoebe', **_skip_filter_checks))
         t0 = self.get_value(qualifier='t0', context='system', unit=u.d, t0=kwargs.pop('t0', None), **_skip_filter_checks)
 
+        # print(f'{compute=} {model=} {pblum=} {pblum_abs=} {pblum_scale=} {pbflux=} {set_value=} {unit=} {pblum_method=}')
+
         # don't allow things like model='mymodel', etc
         forbidden_keys = parameters._meta_fields_filter
         if not kwargs.get('skip_checks', False):
@@ -10731,51 +11017,64 @@ class Bundle(ParameterSet):
                         ld_func = 'interp'
                         ld_coeffs = None
 
+                    if atms[component] in ['blackbody', 'extern_planckint', 'extern_atmx']:
+                        atm_extrapolation_method = 'none'
+                        ld_extrapolation_method = 'none'
+                        blending_method = 'none'
+                    else:
+                        atm_extrapolation_method = compute_ps.get_value(qualifier='atm_extrapolation_method', component=component, default='none', **_skip_filter_checks)
+                        ld_extrapolation_method = compute_ps.get_value(qualifier='ld_extrapolation_method', component=component, default='none', **_skip_filter_checks)
+
+                        # if either extrapolation method is 'none', then we can't blend
+                        if atm_extrapolation_method == 'none' or ld_extrapolation_method == 'none':
+                            blending_method = 'none'
+                        else:
+                            blending_method = compute_ps.get_value(qualifier='blending_method', component=component, default='none', **_skip_filter_checks)
+
                     if atms[component] == 'blackbody' and ld_mode!='manual':
                         raise NotImplementedError("pblum_method='stefan-boltzmann' not currently implemented for atm='blackbody' unless ld_mode='manual'")
 
-                    required_content = ['{}:Inorm'.format(atms[component])]
+                    required_content = ['{}:Imu'.format(atms[component])]
                     if atms[component] != 'blackbody':
                         required_content += ['{}:ldint'.format(atms[component])]
-                    pb = get_passband(passband, content=required_content)
+                    pb = passbands.get_passband(passband, content=required_content)
 
-                    # TODO: why is Inorm returning an array when passing all floats but ldint isn't??
-                    try:
-                        Inorm = pb.Inorm(Teff=teffs[component], logg=loggs[component],
-                                         abun=abuns[component], atm=atms[component],
-                                         ldatm=atms[component],
-                                         ldint=None, ld_func=ld_func, ld_coeffs=ld_coeffs,
-                                         photon_weighted=intens_weighting=='photon')[0]
-                    except ValueError as err:
-                        if str(err).split(":")[0] == 'Atmosphere parameters out of bounds':
-                            # let's override with a more helpful error message
-                            logger.warning(str(err))
-                            raise ValueError("compute_pblums failed with pblum_method='{}', atm='{}', ld_mode='{}' with an atmosphere out-of-bounds error when querying for Inorm. Enable 'warning' logger to see out-of-bound arrays.".format(pblum_method, atms[component], ld_mode))
-                        else:
-                            raise err
+                    atm_model = models._atmtable[atms[component]]
+                    query_cols = ['teffs', 'loggs', 'abuns']
+                    query_pts = np.atleast_2d(np.stack((teffs[component], loggs[component], abuns[component])).T)
+                    query = passbands.InterpQuery(cols=query_cols, pts=query_pts)
 
-                    try:
-                        ldint = pb.ldint(Teff=teffs[component], logg=loggs[component],
-                                         abun=abuns[component],
-                                         ldatm=atms[component], ld_func=ld_func, ld_coeffs=ld_coeffs,
-                                         photon_weighted=intens_weighting=='photon')
-                    except ValueError as err:
-                        if str(err).split(":")[0] == 'Atmosphere parameters out of bounds':
-                            # let's override with a more helpful error message
-                            logger.warning(str(err))
-                            raise ValueError("compute_pblums failed with pblum_method='{}', atm='{}', ld_mode='{}' with an atmosphere out-of-bounds error when querying for ldint. Enable 'warning' logger to see out-of-bound arrays.".format(pblum_method, atms[component], ld_mode))
-                        else:
-                            raise err
+                    abs_normal_intensities = pb.interpolate_inorms(
+                        query=query,
+                        atm=atm_model,
+                        ldatm=atm_model,
+                        ldint=None,
+                        ld_func=ld_func,
+                        ld_coeffs=ld_coeffs,
+                        intens_weighting=intens_weighting,
+                        atm_extrapolation_method=atm_extrapolation_method,
+                        ld_extrapolation_method=ld_extrapolation_method,
+                        blending_method=blending_method
+                    ).get_interpolated_values()
 
+                    ldint = pb.interpolate_ldints(
+                        query=query,
+                        ldatm=atm_model,
+                        ld_func=ld_func,
+                        ld_coeffs=ld_coeffs,
+                        intens_weighting=intens_weighting,
+                        ld_extrapolation_method=ld_extrapolation_method,
+                    ).get_interpolated_values()
 
                     if intens_weighting=='photon':
-                        ptfarea = pb.ptf_photon_area/pb.h/pb.c
+                        ptfarea = pb.ptf_photon_area/passbands.h.value/passbands.c.value
                     else:
                         ptfarea = pb.ptf_area
 
                     logger.info("estimating pblum for {}@{} using atm='{}' and stefan-boltzmann approximation".format(dataset, component, atm))
                     # requiv in m, Inorm in W/m**3, ldint unitless, ptfarea in m -> pblum_abs in W
-                    pblums_abs[dataset][component] = 4 * np.pi * requivs[component]**2 * Inorm * ldint * ptfarea
+                    pblum = 4 * np.pi * requivs[component]**2 * abs_normal_intensities * ldint * ptfarea
+                    pblums_abs[dataset][component] = pblum[0,0]
 
             else:
                 raise ValueError("pblum_method='{}' not supported".format(pblum_method))
@@ -10908,6 +11207,7 @@ class Bundle(ParameterSet):
             # this is an internal output used by run_compute, generally not requested by the user
             if system is not None:
                 system.reset(force_recompute_instantaneous=True)
+
             return system, pblums_abs, pblums_scale, pblums_rel, pbfluxes
 
         # users will see the twig dictionaries with the exposed values based on
@@ -11970,54 +12270,73 @@ class Bundle(ParameterSet):
 
                         flux_param.set_value(fluxes, ignore_readonly=True)
 
+                # handle vgamma
+                vgamma = self.get_value(qualifier='vgamma', context='system', unit=u.km/u.s, **_skip_filter_checks)
+                for rv_param in ml_params.filter(qualifier='rvs', kind='rv', **_skip_filter_checks).to_list():
+                    dataset = rv_param.dataset
+                    component = rv_param.component
+
+                    if computeparams.kind in ['phoebe', 'legacy']:
+                        # we'll use native vgamma so ltte, etc, can be handled appropriately
+                        rv_param.set_value(rv_param.get_value(unit=u.km/u.s), ignore_readonly=True)
+                    else:
+                        rv_param.set_value(rv_param.get_value(unit=u.km/u.s)+vgamma, ignore_readonly=True)
+
+                # handle all dataset-features (except for GPs, which need to all be handled simultaneously
+                # and AFTER - instead of BEFORE - dataset-scaling from pblum_mode='dataset-scaled')
+                enabled_features = self.filter(qualifier='enabled', compute=compute, context='compute', value=True, **_skip_filter_checks).features
+                enabled_dataset_features = self.filter(qualifier='feature_type', feature=enabled_features, context='feature', value='dataset', **_skip_filter_checks).features
+                for feature in enabled_dataset_features:
+                    feature_obj = self.get_feature_code(feature=feature)
+                    feature_obj.modify_model(self, ml_params)
+
                 # handle flux scaling for any pblum_mode == 'dataset-scaled'
                 # or for any dataset in which pblum_mode == 'dataset-coupled' and pblum_dataset points to a 'dataset-scaled' dataset
                 datasets_dsscaled = []
                 coupled_datasets = self.filter(qualifier='pblum_mode', dataset=ml_params.datasets, value='dataset-coupled', **_skip_filter_checks).datasets
-                for pblum_mode_param in self.filter(qualifier='pblum_mode', dataset=ml_params.datasets, value='dataset-scaled', **_skip_filter_checks).to_list():
-                    this_dsscale_datasets = [pblum_mode_param.dataset] + self.filter(qualifier='pblum_dataset', dataset=coupled_datasets, value=pblum_mode_param.dataset, **_skip_filter_checks).datasets
+
+                # l3_mode='fraction' adds l3_frac/(1-l3_frac) times the system flux, in the units of the not yet
+                # scaled model fluxes: pbflux, i.e. the sum of pblum/(4 pi) over the stars only (an envelope's
+                # pblum already contains its halves), exactly as compute_l3s uses it. The phoebe and legacy
+                # fluxes do not include the distance yet, the other backends were scaled to pbflux above.
+                ds_distance = self.get_value(qualifier='distance', context='system', unit=u.m, **_skip_filter_checks)
+                def _l3_ref_flux(dataset):
+                    pbflux = pbfluxes.get(dataset)
+                    return pbflux * ds_distance**2 if computeparams.kind in ['phoebe', 'legacy'] else pbflux
+                scaled_datasets = self.filter(qualifier='pblum_mode', dataset=ml_params.datasets, value='dataset-scaled', **_skip_filter_checks).datasets
+                for scaled_dataset in scaled_datasets:
+                    this_dsscale_datasets = [scaled_dataset] + self.filter(qualifier='pblum_dataset', dataset=coupled_datasets, value=scaled_dataset, **_skip_filter_checks).datasets
                     # keep track of all datasets that are scaled so we don't do distance/l3 corrections later
                     datasets_dsscaled += this_dsscale_datasets
                     logger.info("rescaling fluxes to data for dataset={}".format(this_dsscale_datasets))
 
-                    ds_fluxess = np.array([])
-                    ds_sigmass = np.array([])
-                    l3_fluxes = np.array([])
-                    l3_fracs = np.array([])
-                    l3_pblum_abs_sums = np.array([])
-                    model_fluxess_interp = np.array([])
+                    # compute the scale factor from the scaled_dataset
+                    ds_obs_ref = self.get_dataset(scaled_dataset, **_skip_filter_checks)
+                    ds_times_ref = ds_obs_ref.get_value(qualifier='times')
+                    ds_fluxes_ref = ds_obs_ref.get_value(qualifier='fluxes', unit=u.W/u.m**2, **_skip_filter_checks)
+                    ds_sigmas_ref = ds_obs_ref.get_value(qualifier='sigmas', **_skip_filter_checks)
+                    if not len(ds_sigmas_ref):
+                        sigma_est = 0.001*ds_fluxes_ref.mean()
+                        logger.warning(f"dataset-scaling: adopting sigmas={sigma_est} for dataset='{scaled_dataset}'")
+                        ds_sigmas_ref = sigma_est*np.ones(len(ds_fluxes_ref))
 
-                    for dataset in this_dsscale_datasets:
-                        ds_obs = self.get_dataset(dataset, **_skip_filter_checks)
-                        ds_times = ds_obs.get_value(qualifier='times')
+                    ml_ds_ref = ml_params.filter(dataset=scaled_dataset, **_skip_filter_checks)
+                    model_fluxes_interp_ref = ml_ds_ref.get_parameter(qualifier='fluxes', dataset=scaled_dataset, **_skip_filter_checks).interp_value(times=ds_times_ref, parent_ps=ml_ds_ref, bundle=self, consider_gaussian_process=False)
 
-                        l3_mode = ds_obs.get_value(qualifier='l3_mode', **_skip_filter_checks)
-                        if l3_mode == 'flux':
-                            l3_flux = ds_obs.get_value(qualifier='l3', unit=u.W/u.m**2, **_skip_filter_checks)
-                            l3_fluxes = np.append(l3_fluxes, np.full_like(ds_times, fill_value=l3_flux))
-                            l3_fracs = np.append(l3_fracs, np.zeros_like(ds_times))
-                            l3_pblum_abs_sums = np.append(l3_pblum_abs_sums, np.zeros_like(ds_times))
-                        else:
-                            l3_frac = ds_obs.get_value(qualifier='l3_frac', **_skip_filter_checks)
-                            l3_fluxes = np.append(l3_fluxes, np.zeros_like(ds_times))
-                            l3_fracs = np.append(l3_fracs, np.full_like(ds_times, fill_value=l3_frac))
-                            l3_pblum_abs_sums = np.append(l3_pblum_abs_sums, np.full_like(ds_times, fill_value=np.sum(list(pblums_abs.get(dataset).values()))))
+                    # get l3 info for the reference dataset
+                    l3_mode = ds_obs_ref.get_value(qualifier='l3_mode', **_skip_filter_checks)
+                    if l3_mode == 'flux':
+                        l3_flux_ref = ds_obs_ref.get_value(qualifier='l3', unit=u.W/u.m**2, **_skip_filter_checks)
+                        l3_fluxes_ref = np.full_like(ds_times_ref, fill_value=l3_flux_ref)
+                        l3_fracs_ref = np.zeros_like(ds_times_ref)
+                        l3_pblum_abs_sums_ref = np.zeros_like(ds_times_ref)
+                    else:
+                        l3_frac_ref = ds_obs_ref.get_value(qualifier='l3_frac', **_skip_filter_checks)
+                        l3_fluxes_ref = np.zeros_like(ds_times_ref)
+                        l3_fracs_ref = np.full_like(ds_times_ref, fill_value=l3_frac_ref)
+                        l3_pblum_abs_sums_ref = np.full_like(ds_times_ref, fill_value=_l3_ref_flux(scaled_dataset))
 
-                        ds_fluxes = ds_obs.get_value(qualifier='fluxes', unit=u.W/u.m**2, **_skip_filter_checks)
-                        ds_fluxess = np.append(ds_fluxess, ds_fluxes)
-                        ds_sigmas = ds_obs.get_value(qualifier='sigmas', **_skip_filter_checks)
-                        if len(ds_sigmas):
-                            ds_sigmass = np.append(ds_sigmass, ds_sigmas)
-                        else:
-                            sigma_est = 0.001*ds_fluxes.mean()
-                            logger.warning("dataset-scaling: adopting sigmas={} for dataset='{}'".format(sigma_est, dataset))
-                            ds_sigmass = np.append(ds_sigmass, sigma_est*np.ones(len(ds_fluxes)))
-
-                        ml_ds = ml_params.filter(dataset=dataset, **_skip_filter_checks)
-                        model_fluxes_interp = ml_ds.get_parameter(qualifier='fluxes', dataset=dataset, **_skip_filter_checks).interp_value(times=ds_times, parent_ps=ml_ds, bundle=self, consider_gaussian_process=False)
-                        model_fluxess_interp = np.append(model_fluxess_interp, model_fluxes_interp)
-
-                    scale_factor_approx = np.median(ds_fluxess / model_fluxess_interp)
+                    scale_factor_approx = np.median(ds_fluxes_ref / model_fluxes_interp_ref)
 
                     def _scale_fluxes(fluxes, scale_factor, l3_frac, l3_pblum_abs_sum, l3_flux):
                         # note: l3_frac or l3_flux will be zero, based on which is provided
@@ -12025,14 +12344,16 @@ class Bundle(ParameterSet):
 
                     def _scale_fluxes_cfit(fluxes, scale_factor):
                         # use values in this namespace rather than passing directly
-                        return _scale_fluxes(fluxes, scale_factor, l3_fracs, l3_pblum_abs_sums, l3_fluxes)
+                        return _scale_fluxes(fluxes, scale_factor, l3_fracs_ref, l3_pblum_abs_sums_ref, l3_fluxes_ref)
 
                     logger.debug("calling curve_fit with estimated scale_factor={}".format(scale_factor_approx))
-                    popt, pcov = cfit(_scale_fluxes_cfit, model_fluxess_interp, ds_fluxess, p0=(scale_factor_approx), sigma=ds_sigmass)
+                    popt, pcov = cfit(_scale_fluxes_cfit, model_fluxes_interp_ref, ds_fluxes_ref, p0=(scale_factor_approx), sigma=ds_sigmas_ref)
                     scale_factor = popt[0]
 
-                    for flux_param in ml_params.filter(qualifier='fluxes', dataset=this_dsscale_datasets, **_skip_filter_checks).to_list():
-                        logger.debug("applying scale_factor={} to fluxes@{}".format(scale_factor, flux_param.dataset))
+                    # now we can apply the computed scale factor to all datasets in this_dsscale_datasets
+                    flux_params = ml_params.filter(qualifier='fluxes', dataset=this_dsscale_datasets, **_skip_filter_checks).to_list()
+                    for flux_param in flux_params:
+                        logger.debug(f'applying scale_factor={scale_factor} to fluxes@{flux_param.dataset}')
 
                         ds_obs = self.get_dataset(dataset=flux_param.dataset, **_skip_filter_checks)
                         l3_mode = ds_obs.get_value(qualifier='l3_mode', **_skip_filter_checks)
@@ -12045,13 +12366,13 @@ class Bundle(ParameterSet):
                         else:
                             l3_frac = ds_obs.get_value(qualifier='l3_frac', **_skip_filter_checks)
                             l3_flux = 0.0
-                            l3_pblum_abs_sum = np.sum(list(pblums_abs.get(dataset).values()))
+                            l3_pblum_abs_sum = _l3_ref_flux(flux_param.dataset)
 
                         syn_fluxes = _scale_fluxes(flux_param.get_value(unit=u.W/u.m**2), scale_factor, l3_frac, l3_pblum_abs_sum, l3_flux)
 
                         flux_param.set_value(qualifier='fluxes', value=syn_fluxes, ignore_readonly=True)
 
-                        ml_addl_params += [FloatParameter(qualifier='flux_scale', dataset=dataset, value=scale_factor, readonly=True, default_unit=u.dimensionless_unscaled, description='scaling applied to fluxes (intensities/luminosities) due to dataset-scaling')]
+                        ml_addl_params += [FloatParameter(qualifier='flux_scale', dataset=flux_param.dataset, value=scale_factor, readonly=True, default_unit=u.dimensionless_unscaled, description='scaling applied to fluxes (intensities/luminosities) due to dataset-scaling')]
 
                         for mesh_param in ml_params.filter(kind='mesh', **_skip_filter_checks).to_list():
                             if mesh_param.qualifier in ['intensities', 'abs_intensities', 'normal_intensities', 'abs_normal_intensities', 'pblum_ext']:
@@ -12075,20 +12396,6 @@ class Bundle(ParameterSet):
 
                         flux_param.set_value(fluxes, ignore_readonly=True)
 
-                # handle vgamma and rv_offset
-                vgamma = self.get_value(qualifier='vgamma', context='system', unit=u.km/u.s, **_skip_filter_checks)
-                for rv_param in ml_params.filter(qualifier='rvs', kind='rv', **_skip_filter_checks).to_list():
-                    dataset = rv_param.dataset
-                    component = rv_param.component
-
-                    rv_offset = self.get_value(qualifier='rv_offset', dataset=dataset, component=component, context='dataset', default=0.0, unit=u.km/u.s, **_skip_filter_checks)
-
-                    if computeparams.kind in ['phoebe', 'legacy']:
-                        # we'll use native vgamma so ltte, etc, can be handled appropriately
-                        rv_param.set_value(rv_param.get_value(unit=u.km/u.s)+rv_offset, ignore_readonly=True)
-                    else:
-                        rv_param.set_value(rv_param.get_value(unit=u.km/u.s)+vgamma+rv_offset, ignore_readonly=True)
-
                 ml_addl_params += [StringParameter(qualifier='comments', value=kwargs.get('comments', computeparams.get_value(qualifier='comments', default='', **_skip_filter_checks)), description='User-provided comments for this model.  Feel free to place any notes here.')]
                 self._attach_params(ml_params+ml_addl_params, check_copy_for=False, **metawargs)
 
@@ -12096,147 +12403,9 @@ class Bundle(ParameterSet):
 
                 # add any GPs (gaussian processes) to the returned model
                 # NOTE: this has to happen after _attach_params as it uses
-                # several bundle methods that act on the model
-                enabled_features = self.filter(qualifier='enabled', compute=compute, context='compute', value=True, **_skip_filter_checks).features
-
-                for ds in model_ps.datasets:
-                    gp_sklearn_features = self.filter(feature=enabled_features, dataset=ds, kind='gp_sklearn', **_skip_filter_checks).features
-                    gp_celerite2_features = self.filter(feature=enabled_features, dataset=ds, kind='gp_celerite2', **_skip_filter_checks).features
-
-                    if len(gp_sklearn_features)!=0 or len(gp_celerite2_features)!=0:
-                        # we'll loop over components (for RVs or LPs, for example)
-                        # get the data we need to fit the GP model
-                        ds_ps = self.get_dataset(dataset=ds, **_skip_filter_checks)
-                        xqualifier = {'lp': 'wavelength'}.get(ds_ps.kind, 'times')
-                        yqualifier = {'lp': 'flux_densities', 'rv': 'rvs', 'lc': 'fluxes'}.get(ds_ps.kind)
-                        yerrqualifier = {'lp': 'wavelength'}.get(ds_ps.kind, 'sigmas')
-
-                        _exclude_phases_enabled = computeparams.get_value(qualifier='gp_exclude_phases_enabled', dataset=ds, **_skip_filter_checks)
-
-                        if ds_ps.kind in ['lc']:
-                            ds_comps = [None]
-                        else:
-                            ds_comps = ds_ps.filter(qualifier=xqualifier, check_visible=True).components
-                        for ds_comp in ds_comps:
-                            ds_x = ds_ps.get_value(qualifier=xqualifier, component=ds_comp, **_skip_filter_checks)
-                            model_x = model_ps.get_value(qualifier=xqualifier, dataset=ds, component=ds_comp, **_skip_filter_checks)
-                            ds_sigmas = ds_ps.get_value(qualifier=yerrqualifier, component=ds_comp, **_skip_filter_checks)
-                            # ds_sigmas = ds_ps.get_value(qualifier='sigmas', component=ds_comp, **_skip_filter_checks)
-                            # TODO: do we need to inflate sigmas by lnf?
-                            if not len(ds_x):
-                                # should have been caught by run_checks_compute
-                                raise ValueError("gaussian_process requires dataset observations (cannot be synthetic only).  Add observations to dataset='{}' or disable feature={}".format(ds, gp_features))
-
-                        residuals, model_y_dstimes = self.calculate_residuals(model=model,
-                                                        dataset=ds,
-                                                        component=ds_comp,
-                                                        return_interp_model=True,
-                                                        as_quantity=False,
-                                                        consider_gaussian_process=False)
-                        model_y = model_ps.get_quantity(qualifier=yqualifier, dataset=ds, component=ds_comp, **_skip_filter_checks)
-
-                        gp_kernels = []
-                        alg_operations = []
-
-                        def _load_gps(gp_kernel_classes, gp_features, ds):
-
-                            for gp in gp_features:
-                                gp_ps = self.filter(feature=gp, context='feature', **_skip_filter_checks)
-                                kind = gp_ps.get_value(qualifier='kernel', **_skip_filter_checks)
-
-                                kwargs = {p.qualifier: p.value for p in gp_ps.exclude(qualifier=['kernel', 'enabled']).to_list() if p.is_visible}
-                                # TODO: replace this with getting the parameter from compute options
-                                if _exclude_phases_enabled:
-                                    exclude_phase_ranges = computeparams.get_value(qualifier='gp_exclude_phases', dataset=ds, **_skip_filter_checks)
-                                else:
-                                    exclude_phase_ranges = []
-
-                                alg_operations.append(kwargs.pop('alg_operation'))
-                                gp_kernels.append(gp_kernel_classes.get(kind)(**kwargs))
-
-                                gp_kernel = gp_kernels[0]
-                                for i in range(1, len(gp_kernels)):
-                                    if alg_operations[i] == 'product':
-                                        gp_kernel *= gp_kernels[i]
-                                        # print(gp_kernel)
-                                    else:
-                                        gp_kernel += gp_kernels[i]
-                                        # print(gp_kernel)
-
-
-                                if len(exclude_phase_ranges) != 0:
-                                    # get t0, period and exclude_phases
-                                    ephem = self.get_ephemeris(component='binary', period='period', t0='t0_supconj')
-                                    t0 = ephem.get('t0', 0.0)
-                                    period = ephem.get('period', 1.0)
-
-                                    phases = np.array(exclude_phase_ranges)
-
-                                    # determine extent of data wrt t0
-                                    i0 = int((t0 - min(ds_x))/period)-1
-                                    i1 = int((max(ds_x-t0))/period)+1
-
-                                    x_new = ds_x
-                                    residuals_new = residuals
-                                    sigmas_new = ds_sigmas
-                                    for i in range(i0,i1+1,1):
-                                        for j in range(phases.shape[0]):
-                                            condition = (x_new < t0+(i+phases[j][0])*period) | (x_new > t0+(i+phases[j][1])*period)
-                                            x_new = x_new[condition]
-                                            residuals_new = residuals_new[condition]
-                                            sigmas_new = sigmas_new[condition]
-
-                                    gp_x = x_new
-                                    gp_y = residuals_new
-                                    gp_yerr = sigmas_new
-
-                                else:
-                                    gp_x = ds_x
-                                    gp_y = residuals
-                                    gp_yerr = ds_sigmas
-
-                            return gp_kernel, gp_x, gp_y, gp_yerr
-
-                        if len(gp_sklearn_features) > 0:
-                            gp_kernel_classes = {'constant': _sklearn.gaussian_process.kernels.ConstantKernel,
-                                                'white': _sklearn.gaussian_process.kernels.WhiteKernel,
-                                                'rbf': _sklearn.gaussian_process.kernels.RBF,
-                                                'matern': _sklearn.gaussian_process.kernels.Matern,
-                                                'rational_quadratic': _sklearn.gaussian_process.kernels.RationalQuadratic,
-                                                'exp_sine_squared': _sklearn.gaussian_process.kernels.ExpSineSquared,
-                                                'dot_product': _sklearn.gaussian_process.kernels.DotProduct}
-
-                            gp_kernel, gp_x, gp_y, gp_yerr = _load_gps(gp_kernel_classes, gp_sklearn_features, ds)
-
-                            gp_regressor = GaussianProcessRegressor(kernel=gp_kernel)
-                            gp_regressor.fit(gp_x.reshape(-1,1), gp_y)
-
-                            # NOTE: .predict can also be called directly to the model times if we want to avoid interpolation altogether
-                            gp_y = gp_regressor.predict(ds_x.reshape(-1,1), return_std=False)
-
-                        if len(gp_celerite2_features) > 0:
-                            gp_kernel_classes = {'sho': _celerite2.terms.SHOTerm,
-                                                'rotation': _celerite2.terms.RotationTerm,
-                                                'matern32': _celerite2.terms.Matern32Term
-                                                }
-                            gp_kernel, gp_x, gp_y, gp_yerr = _load_gps(gp_kernel_classes, gp_celerite2_features, ds)
-
-                            gp = _celerite2.GaussianProcess(gp_kernel, mean=0.0)
-                            gp.compute(gp_x, yerr=gp_yerr)
-                            gp_y = gp.predict(gp_y, t=ds_x, return_var=False)
-
-
-                        # store just the GP component in the model PS as well
-                        gp_param = FloatArrayParameter(qualifier='gps', value=gp_y, default_unit=model_y.unit, readonly=True, description='GP contribution to the model {}'.format(yqualifier))
-                        y_nogp_param = FloatArrayParameter(qualifier='{}_nogps'.format(yqualifier), value=model_y_dstimes, default_unit=model_y.unit, readonly=True, description='{} before adding gps'.format(yqualifier))
-                        if len(ds_x) != len(model_x) or not np.all(ds_x == model_x):
-                            logger.warning("model for dataset='{}' resampled at dataset times when adding GPs".format(ds))
-                            model_ps.set_value(qualifier=xqualifier, dataset=ds, component=ds_comp, value=ds_x, ignore_readonly=True, **_skip_filter_checks)
-
-                        self._attach_params([gp_param, y_nogp_param], dataset=ds, check_copy_for=False, **metawargs)
-
-                        # update the model to include the GP contribution
-                        model_ps.set_value(qualifier=yqualifier, value=model_y_dstimes+gp_y, dataset=ds, component=ds_comp, ignore_readonly=True, **_skip_filter_checks)
+                # several bundle methods that act on the model and also
+                # has to happen after dataset-scaling (for pblum_mode=='dataset-scaled')
+                handle_gaussian_processes(self, model, model_ps, enabled_features, computeparams, metawargs)
 
         except Exception as err:
             restore_conf()

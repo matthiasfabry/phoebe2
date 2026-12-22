@@ -561,10 +561,10 @@ class BaseBackendByTime(BaseBackend):
         inds = range(len(times))
 
         if mpi.enabled:
-            # np.array_split(any_input_array, mpi.nprocs)[mpi.myrank]
-            inds = np.array_split(inds, mpi.nprocs)[mpi.myrank]
-            times = np.array_split(times, mpi.nprocs)[mpi.myrank]
-            infolists = np.array_split(infolists, mpi.nprocs)[mpi.myrank]
+            # Split by index to avoid NumPy ragged-array coercion on infolists.
+            inds = np.array_split(np.arange(len(times)), mpi.nprocs)[mpi.myrank]
+            times = [times[i] for i in inds]
+            infolists = [infolists[i] for i in inds]
 
         packetlists = [] # entry per-time
         for i, time, infolist in _progressbar(zip(inds, times, infolists), total=len(times), show_progressbar=not b._within_solver and kwargs.get('progressbar', False)):
@@ -608,8 +608,9 @@ class BaseBackendByDataset(BaseBackend):
         worker_setup_kwargs = self._worker_setup(b, compute, infolist, **kwargs)
 
         if mpi.enabled:
-            # np.array_split(any_input_array, mpi.nprocs)[mpi.myrank]
-            infolist = np.array_split(infolist, mpi.nprocs)[mpi.myrank]
+            # Split by index to avoid NumPy ragged-array coercion on infolist.
+            chunk_inds = np.array_split(np.arange(len(infolist)), mpi.nprocs)[mpi.myrank]
+            infolist = [infolist[i] for i in chunk_inds]
 
         packetlists = [] # entry per-dataset
         for info in _progressbar(infolist, total=len(infolist), show_progressbar=not b._within_solver and kwargs.get('progressbar', False)):
@@ -775,7 +776,7 @@ class SampleOverModel(object):
             is_master = True
         else:
             logger.info("run_compute sample_from using multiprocessing with {} procs".format(conf.multiprocessing_nprocs))
-            pool = _pool.MultiPool(processes=conf._multiprocessing_nprocs)
+            pool = _pool.MultiPool(processes=conf.multiprocessing_nprocs)
             is_master = True
 
         # temporarily disable MPI within run_compute to disabled parallelizing
@@ -1031,6 +1032,17 @@ class PhoebeBackend(BaseBackendByTime):
         hier = b.get_hierarchy()
         starrefs  = hier.get_stars()
         meshablerefs = hier.get_meshables()
+        extrapolation_max_frac_override = kwargs.get('extrapolation_max_frac', None)
+        extrapolation_max_frac = {
+            component: computeparams.get_value(
+                qualifier='extrapolation_max_frac',
+                component=component,
+                extrapolation_max_frac=extrapolation_max_frac_override,
+                default=0.25,
+                **_skip_filter_checks
+            )
+            for component in starrefs
+        }
         do_horizon = False #computeparams.get_value(qualifier='horizon', **kwargs)
         dynamics_method = computeparams.get_value(qualifier='dynamics_method', dynamics_method=kwargs.pop('dynamics_method', None), **_skip_filter_checks)
         ltte = computeparams.get_value(qualifier='ltte', ltte=kwargs.pop('ltte', None), **_skip_filter_checks)
@@ -1067,6 +1079,7 @@ class PhoebeBackend(BaseBackendByTime):
                     hier=hier,
                     meshablerefs=meshablerefs,
                     starrefs=starrefs,
+                    extrapolation_max_frac=extrapolation_max_frac,
                     dynamics_method=dynamics_method,
                     ts=ts, xs=xs, ys=ys, zs=zs,
                     vxs=vxs, vys=vys, vzs=vzs,
@@ -1080,6 +1093,7 @@ class PhoebeBackend(BaseBackendByTime):
         hier = kwargs.get('hier')
         meshablerefs = kwargs.get('meshablerefs')
         starrefs = kwargs.get('starrefs')
+        extrapolation_max_frac = kwargs.get('extrapolation_max_frac', {})
         dynamics_method = kwargs.get('dynamics_method')
         xs = kwargs.get('xs')
         ys = kwargs.get('ys')
@@ -1157,6 +1171,45 @@ class PhoebeBackend(BaseBackendByTime):
             logger.debug("rank:{}/{} PhoebeBackend._run_single_time: calling system.populate_observables at time={}".format(mpi.myrank, mpi.nprocs, time))
             system.populate_observables(time, populate_kinds, populate_datasets)
 
+            # Enforce per-component extrapolation limits before packaging any
+            # synthetics into model parameters.
+            for dataset in populate_datasets:
+                for component in starrefs:
+                    body = system.get_body(component)
+                    mesh_key = 'extrapolation_dists:{}'.format(dataset)
+
+                    try:
+                        extrapolation_dists = np.asarray(body.mesh[mesh_key].centers).flatten()
+                    except Exception:
+                        continue
+
+                    extrapolation_max_frac_this = extrapolation_max_frac.get(component, 1.0)
+
+                    if extrapolation_max_frac_this >= 1:
+                        continue
+
+                    finite = np.isfinite(extrapolation_dists)
+                    if not np.any(finite):
+                        continue
+
+                    extrapolated = extrapolation_dists[finite] > 0
+                    extrapolation_frac = np.count_nonzero(extrapolated) / float(np.count_nonzero(finite))
+
+                    if extrapolation_frac > extrapolation_max_frac_this:
+                        raise ValueError(
+                            "fraction of surface elements requiring atmosphere extrapolation "
+                            "({:.6f} = {}/{}) exceeds extrapolation_max_frac={:.6f} "
+                            "for component='{}' and dataset='{}' at time={}".format(
+                                extrapolation_frac,
+                                np.count_nonzero(extrapolated),
+                                np.count_nonzero(finite),
+                                extrapolation_max_frac_this,
+                                component,
+                                dataset,
+                                time
+                            )
+                        )
+
         logger.debug("rank:{}/{} PhoebeBackend._run_single_time: filling packets at time={}".format(mpi.myrank, mpi.nprocs, time))
         # now let's loop through and prepare a packet which will fill the synthetics
         packetlist = []
@@ -1219,12 +1272,7 @@ class PhoebeBackend(BaseBackendByTime):
                                          kind=kind,
                                          components=info['component'])
 
-                    rv = obs['rv'] + b.get_value(qualifier='rv_offset',
-                                                 component=info['component'],
-                                                 dataset=info['dataset'],
-                                                 context='dataset',
-                                                unit=u.solRad/u.d,
-                                                 **_skip_filter_checks)
+                    rv = obs['rv']
                 else:
                     # then rv_method == 'dynamical'
                     rv = -1*vzi[cind]
@@ -1480,12 +1528,18 @@ class PhoebeBackend(BaseBackendByTime):
                     for indep in ['rvs', 'dls',
                                   'intensities', 'normal_intensities',
                                   'abs_intensities', 'abs_normal_intensities',
-                                  'boost_factors', 'ldint']:
+                                  'boost_factors', 'ldint',
+                                  'blending_factors', 'extrapolation_dists']:
 
                         if "{}@{}".format(indep, mesh_dataset) in info['mesh_columns']:
                             key = "{}:{}".format(indep, mesh_dataset)
 
                             value = body.mesh[key].centers
+
+                            if indep in ['blending_factors', 'extrapolation_dists']:
+                                # Apply on-grid masking at face-level so partially
+                                # off-grid faces are retained after vertex averaging.
+                                value[value == 0] = np.nan
 
                             if indep in ['intensities', 'abs_intensities']:
                                 # replace elements in the back with nan (these
@@ -1503,6 +1557,7 @@ class PhoebeBackend(BaseBackendByTime):
                                                           time, info,
                                                           dataset=mesh_dataset,
                                                           component=info['component']))
+
 
             else:
                 raise NotImplementedError("kind {} not yet supported by this backend".format(kind))
@@ -1654,13 +1709,6 @@ class LegacyBackend(BaseBackendByDataset):
             phb1.setpar(proximity_par, rv_method=='flux-weighted')
 
             rvs = np.array(rv_call(tuple(info['times'].tolist()), rvind))
-            rvs += b.get_value(qualifier='rv_offset',
-                               component=info['component'],
-                               dataset=info['dataset'],
-                               context='dataset',
-                               unit=u.km/u.s,
-                               **_skip_filter_checks)
-
             packetlist.append(_make_packet('rvs',
                                            rvs*u.km/u.s,
                                            None,
@@ -1983,7 +2031,7 @@ class JktebopBackend(BaseBackendByDataset):
             raise NotImplementedError("irrad_method '{}' not supported".format(irrad_method))
 
         pblums = kwargs.get('pblums').get(info['dataset'])
-        sbratio = (pblums.get(starrefs[1])/b.get_value(qualifier='requiv', component=starrefs[1], context='component', unit=u.solRad)**2)/(pblums.get(starrefs[0])/b.get_value(qualifier='requiv', component=starrefs[0], context='component', unit=u.solRad)**2)
+        sbratio = (pblums.get(starrefs[1])/b.get_value(qualifier='requiv', component=starrefs[1], context='component', unit=u.solRad, **_skip_filter_checks)**2)/(pblums.get(starrefs[0])/b.get_value(qualifier='requiv', component=starrefs[0], context='component', unit=u.solRad, **_skip_filter_checks)**2)
 
         # let's make sure we'll be able to make the translation later
         if ldfuncA not in _jktebop_ld_func.keys() or ldfuncB not in _jktebop_ld_func.keys():

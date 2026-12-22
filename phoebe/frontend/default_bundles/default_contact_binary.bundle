@@ -144,7 +144,7 @@ null
 "kind": "star",
 "context": "component",
 "description": "Critical (maximum) value of the equivalent radius for the given morphology",
-"value": 1.6724563972838384,
+"value": 1.6724563972838289,
 "default_unit": "solRad",
 "limits": [
 0.0,
@@ -160,7 +160,7 @@ null
 "kind": "star",
 "context": "component",
 "description": "Critical (minimum) value of the equivalent radius for the given morphology",
-"value": 1.2725418568681297,
+"value": 1.27254185686813,
 "default_unit": "solRad",
 "limits": [
 0.0,
@@ -199,7 +199,23 @@ null
 null,
 null
 ],
-"visible_if": "hierarchy.is_contact_binary:False",
+"visible_if": "hierarchy.is_contact_binary:False,atm_in_computes_has_axis:abuns",
+"copy_for": false,
+"Class": "FloatParameter"
+},
+{
+"qualifier": "loghefrac",
+"component": "primary",
+"kind": "star",
+"context": "component",
+"description": "Helium fraction, log(He/H) abundance by number.",
+"value": 0.0,
+"default_unit": "",
+"limits": [
+-10.0,
+10.0
+],
+"visible_if": "hierarchy.is_contact_binary:False,atm_in_computes_has_axis:loghefracs",
 "copy_for": false,
 "Class": "FloatParameter"
 },
@@ -209,7 +225,7 @@ null
 "kind": "star",
 "context": "component",
 "description": "logg at requiv",
-"value": 4.089736163094955,
+"value": 4.089736153779247,
 "default_unit": "",
 "limits": [
 null,
@@ -259,7 +275,7 @@ null
 "kind": "star",
 "context": "component",
 "description": "Rotation frequency (wrt the sky)",
-"value": 12.56637,
+"value": 12.566370614359172,
 "default_unit": "rad / d",
 "limits": [
 0.0,
@@ -427,7 +443,12 @@ null
 "choices": [
 "auto",
 "phoenix",
-"ck2004"
+"tmap_DAO",
+"ck2004",
+"tmap_DA",
+"tmap_sdO",
+"tremblay",
+"tmap_DO"
 ],
 "value": "auto",
 "visible_if": "ld_mode_bol:lookup",
@@ -460,7 +481,7 @@ null
 "kind": "star",
 "context": "component",
 "description": "Mass",
-"value": 1.0089067994531355,
+"value": 1.0089067893421308,
 "default_unit": "solMass",
 "limits": [
 1e-12,
@@ -476,7 +497,7 @@ null
 "kind": "star",
 "context": "component",
 "description": "Equivalent radius",
-"value": 1.4999999999999996,
+"value": 1.5000000000000122,
 "default_unit": "solRad",
 "limits": [
 1e-06,
@@ -492,7 +513,7 @@ null
 "kind": "star",
 "context": "component",
 "description": "Critical (maximum) value of the equivalent radius for the given morphology",
-"value": 1.6724563972838378,
+"value": 1.6724563972838782,
 "default_unit": "solRad",
 "limits": [
 0.0,
@@ -508,7 +529,7 @@ null
 "kind": "star",
 "context": "component",
 "description": "Critical (minimum) value of the equivalent radius for the given morphology",
-"value": 1.2725418568681297,
+"value": 1.27254185686813,
 "default_unit": "solRad",
 "limits": [
 0.0,
@@ -547,7 +568,23 @@ null
 null,
 null
 ],
-"visible_if": "hierarchy.is_contact_binary:False",
+"visible_if": "hierarchy.is_contact_binary:False,atm_in_computes_has_axis:abuns",
+"copy_for": false,
+"Class": "FloatParameter"
+},
+{
+"qualifier": "loghefrac",
+"component": "secondary",
+"kind": "star",
+"context": "component",
+"description": "Helium fraction, log(He/H) abundance by number.",
+"value": 0.0,
+"default_unit": "",
+"limits": [
+-10.0,
+10.0
+],
+"visible_if": "hierarchy.is_contact_binary:False,atm_in_computes_has_axis:loghefracs",
 "copy_for": false,
 "Class": "FloatParameter"
 },
@@ -557,7 +594,7 @@ null
 "kind": "star",
 "context": "component",
 "description": "logg at requiv",
-"value": 4.089736163094955,
+"value": 4.08973615377924,
 "default_unit": "",
 "limits": [
 null,
@@ -607,7 +644,7 @@ null
 "kind": "star",
 "context": "component",
 "description": "Rotation frequency (wrt the sky)",
-"value": 12.56637,
+"value": 12.566370614359172,
 "default_unit": "rad / d",
 "limits": [
 0.0,
@@ -775,7 +812,12 @@ null
 "choices": [
 "auto",
 "phoenix",
-"ck2004"
+"tmap_DAO",
+"ck2004",
+"tmap_DA",
+"tmap_sdO",
+"tremblay",
+"tmap_DO"
 ],
 "value": "auto",
 "visible_if": "ld_mode_bol:lookup",
@@ -808,7 +850,7 @@ null
 "kind": "star",
 "context": "component",
 "description": "Mass",
-"value": 1.0089067994531355,
+"value": 1.0089067893421308,
 "default_unit": "solMass",
 "limits": [
 1e-12,
@@ -857,7 +899,7 @@ null
 "kind": "orbit",
 "context": "component",
 "description": "Orbital frequency (sidereal)",
-"value": 12.56637,
+"value": 12.566370614359172,
 "default_unit": "rad / d",
 "limits": [
 null,
@@ -988,7 +1030,7 @@ null
 "kind": "orbit",
 "context": "component",
 "description": "Mean anomaly at t0@system",
-"value": 89.99999559997653,
+"value": 90.0,
 "default_unit": "deg",
 "limits": [
 null,
@@ -1126,56 +1168,12 @@ null
 "Class": "FloatParameter"
 },
 {
-"qualifier": "mixing_enabled",
-"component": "contact_envelope",
-"kind": "envelope",
-"context": "component",
-"description": "Whether to apply thermal mixing of the contact envelope",
-"value": false,
-"copy_for": false,
-"latexfmt": "\\mathrm{{wenabled}}_\\mathrm{{ {component} }}",
-"Class": "BoolParameter"
-},
-{
-"qualifier": "mixing_power",
-"component": "contact_envelope",
-"kind": "envelope",
-"context": "component",
-"description": "Power of the thermal mixing of the envelope",
-"value": 0.5,
-"default_unit": "",
-"limits": [
-null,
-null
-],
-"copy_for": false,
-"latexfmt": "\\mathrm{{w}}_\\mathrm{{ {component} }}",
-"Class": "FloatParameter"
-},
-{
-"qualifier": "mixing_method",
-"component": "contact_envelope",
-"kind": "envelope",
-"context": "component",
-"description": "Method for thermal mixing of the envelope",
-"choices": [
-"lateral",
-"isotropic",
-"perfect",
-"gaussian"
-],
-"value": "lateral",
-"copy_for": false,
-"latexfmt": "\\mathrm{{smethod}}_\\mathrm{{ {component} }}",
-"Class": "ChoiceParameter"
-},
-{
 "qualifier": "fillout_factor",
 "component": "contact_envelope",
 "kind": "envelope",
 "context": "component",
 "description": "Fillout-factor of the envelope",
-"value": 0.6417897080770943,
+"value": 0.6417897080770848,
 "default_unit": "",
 "limits": [
 0.0,
@@ -1191,7 +1189,7 @@ null
 "kind": "envelope",
 "context": "component",
 "description": "Potential of the envelope (from the primary component's reference)",
-"value": 3.401377407229877,
+"value": 3.401377407229882,
 "default_unit": "",
 "limits": [
 0.0,
@@ -1207,7 +1205,7 @@ null
 "kind": "envelope",
 "context": "component",
 "description": "Critical (minimum) value of the potential to remain a contact",
-"value": 3.2067962240861534,
+"value": 3.206796224086153,
 "default_unit": "",
 "limits": [
 0.0,
@@ -1255,7 +1253,7 @@ null
 "kind": "orbit",
 "context": "component",
 "description": "ratio between equivalent radii of children stars",
-"value": 0.9999999999999997,
+"value": 1.0000000000000082,
 "default_unit": "",
 "limits": [
 0.0,
@@ -1271,7 +1269,7 @@ null
 "kind": "orbit",
 "context": "component",
 "description": "sum of fractional equivalent radii of children stars",
-"value": 0.8955223880597013,
+"value": 0.8955223880597052,
 "default_unit": "",
 "limits": [
 0.0,
@@ -1368,7 +1366,7 @@ null
 "kind": "star",
 "context": "constraint",
 "description": "expression that determines the constraint",
-"value": "6.283185 / {period@primary@component}",
+"value": "6.28318530717958623e+00 / {period@primary@component}",
 "default_unit": "rad / d",
 "constraint_func": "freq",
 "constraint_kwargs": {
@@ -1384,7 +1382,7 @@ null
 "kind": "star",
 "context": "constraint",
 "description": "expression that determines the constraint",
-"value": "log10((({mass@primary@component} / ({requiv@primary@component} ** 2.000000)) * 2942.206218) * 9.319541)",
+"value": "log10((({mass@primary@component} / ({requiv@primary@component} ** 2.000000)) * 2.94220621750441933e+03) * 9.31954089506172778e+00)",
 "default_unit": "",
 "constraint_func": "logg",
 "constraint_kwargs": {
@@ -1400,7 +1398,7 @@ null
 "kind": "star",
 "context": "constraint",
 "description": "expression that determines the constraint",
-"value": "1.000000 - {irrad_frac_refl_bol@primary@component}",
+"value": "1.00000000000000000e+00 - {irrad_frac_refl_bol@primary@component}",
 "default_unit": "",
 "constraint_func": "irrad_frac",
 "constraint_kwargs": {
@@ -1416,7 +1414,7 @@ null
 "kind": "star",
 "context": "constraint",
 "description": "expression that determines the constraint",
-"value": "6.283185 / {period@secondary@component}",
+"value": "6.28318530717958623e+00 / {period@secondary@component}",
 "default_unit": "rad / d",
 "constraint_func": "freq",
 "constraint_kwargs": {
@@ -1432,7 +1430,7 @@ null
 "kind": "star",
 "context": "constraint",
 "description": "expression that determines the constraint",
-"value": "log10((({mass@secondary@component} / ({requiv@secondary@component} ** 2.000000)) * 2942.206218) * 9.319541)",
+"value": "log10((({mass@secondary@component} / ({requiv@secondary@component} ** 2.000000)) * 2.94220621750441933e+03) * 9.31954089506172778e+00)",
 "default_unit": "",
 "constraint_func": "logg",
 "constraint_kwargs": {
@@ -1448,7 +1446,7 @@ null
 "kind": "star",
 "context": "constraint",
 "description": "expression that determines the constraint",
-"value": "1.000000 - {irrad_frac_refl_bol@secondary@component}",
+"value": "1.00000000000000000e+00 - {irrad_frac_refl_bol@secondary@component}",
 "default_unit": "",
 "constraint_func": "irrad_frac",
 "constraint_kwargs": {
@@ -1512,7 +1510,7 @@ null
 "kind": "orbit",
 "context": "constraint",
 "description": "expression that determines the constraint",
-"value": "{period@binary@component} / ((((-1.000000 * {period@binary@component}) * {dperdt@binary@component}) / 6.283185307179586231995926937088) + 1.000000000000000000000000000000)",
+"value": "{period@binary@component} / ((((-1.00000000000000000e+00 * {period@binary@component}) * {dperdt@binary@component}) / 6.28318530717958623e+00) + 1.00000000000000000e+00)",
 "default_unit": "d",
 "constraint_func": "period_anom",
 "constraint_kwargs": {
@@ -1528,7 +1526,7 @@ null
 "kind": "orbit",
 "context": "constraint",
 "description": "expression that determines the constraint",
-"value": "(6.283185 * ({t0@system} - {t0_perpass@binary@component})) / {period@binary@component}",
+"value": "(6.28318530717958623e+00 * ({t0@system} - {t0_perpass@binary@component})) / {period@binary@component}",
 "default_unit": "deg",
 "constraint_func": "mean_anom",
 "constraint_kwargs": {
@@ -1586,7 +1584,7 @@ null
 "kind": "orbit",
 "context": "constraint",
 "description": "expression that determines the constraint",
-"value": "6.283185 / {period@binary@component}",
+"value": "6.28318530717958623e+00 / {period@binary@component}",
 "default_unit": "rad / d",
 "constraint_func": "freq",
 "constraint_kwargs": {
@@ -1742,7 +1740,7 @@ null
 "kind": "star",
 "context": "constraint",
 "description": "expression that determines the constraint",
-"value": "(39.478418 * ({sma@binary@component} ** 3.000000)) / ((({period@binary@component} ** 2.000000) * ({q@binary@component} + 1.000000)) * 2942.206217504419328179210424423218)",
+"value": "(3.94784176043574320e+01 * ({sma@binary@component} ** 3.000000)) / ((({period@binary@component} ** 2.000000) * ({q@binary@component} + 1.000000)) * 2.94220621750441933e+03)",
 "default_unit": "solMass",
 "constraint_func": "mass",
 "constraint_kwargs": {
@@ -1764,7 +1762,7 @@ null
 "kind": "star",
 "context": "constraint",
 "description": "expression that determines the constraint",
-"value": "{sma@binary@component} / ((1.000000 / {q@binary@component}) + 1.000000)",
+"value": "{sma@binary@component} / ((1.00000000000000000e+00 / {q@binary@component}) + 1.00000000000000000e+00)",
 "default_unit": "solRad",
 "constraint_func": "comp_sma",
 "constraint_kwargs": {
@@ -1780,7 +1778,7 @@ null
 "kind": "star",
 "context": "constraint",
 "description": "expression that determines the constraint",
-"value": "({sma@binary@component} * (sin({incl@binary@component}))) / ((1.000000 / {q@binary@component}) + 1.000000)",
+"value": "({sma@binary@component} * (sin({incl@binary@component}))) / ((1.00000000000000000e+00 / {q@binary@component}) + 1.00000000000000000e+00)",
 "default_unit": "solRad",
 "constraint_func": "comp_asini",
 "constraint_kwargs": {
@@ -1876,7 +1874,7 @@ null
 "kind": "star",
 "context": "constraint",
 "description": "expression that determines the constraint",
-"value": "(39.478418 * ({sma@binary@component} ** 3.000000)) / ((({period@binary@component} ** 2.000000) * ((1.000000 / {q@binary@component}) + 1.000000)) * 2942.206217504419328179210424423218)",
+"value": "(3.94784176043574320e+01 * ({sma@binary@component} ** 3.000000)) / ((({period@binary@component} ** 2.000000) * ((1.00000000000000000e+00 / {q@binary@component}) + 1.00000000000000000e+00)) * 2.94220621750441933e+03)",
 "default_unit": "solMass",
 "constraint_func": "mass",
 "constraint_kwargs": {
@@ -2320,11 +2318,16 @@ null
 "context": "compute",
 "description": "Atmosphere table",
 "choices": [
-"extern_atmx",
 "phoenix",
 "extern_planckint",
+"extern_atmx",
+"tmap_DAO",
+"blackbody",
 "ck2004",
-"blackbody"
+"tmap_DA",
+"tmap_sdO",
+"tremblay",
+"tmap_DO"
 ],
 "value": "ck2004",
 "copy_for": {
@@ -2334,6 +2337,93 @@ null
 "component": "*"
 },
 "Class": "ChoiceParameter"
+},
+{
+"qualifier": "atm_extrapolation_method",
+"component": "_default",
+"compute": "phoebe01",
+"kind": "phoebe",
+"context": "compute",
+"description": "Method of extrapolating intensities outside of the atmosphere grid",
+"choices": [
+"none",
+"nearest",
+"linear"
+],
+"value": "linear",
+"visible_if": "atm:!blackbody,atm:!extern_planckint,atm:!extern_atmx",
+"copy_for": {
+"kind": [
+"star"
+],
+"component": "*"
+},
+"Class": "ChoiceParameter"
+},
+{
+"qualifier": "ld_extrapolation_method",
+"component": "_default",
+"compute": "phoebe01",
+"kind": "phoebe",
+"context": "compute",
+"description": "Method of extrapolating limb-darkening intensities outside of the atmosphere grid",
+"choices": [
+"none",
+"nearest",
+"linear"
+],
+"value": "nearest",
+"visible_if": "atm:!blackbody,atm:!extern_planckint,atm:!extern_atmx",
+"copy_for": {
+"kind": [
+"star"
+],
+"component": "*"
+},
+"Class": "ChoiceParameter"
+},
+{
+"qualifier": "blending_method",
+"component": "_default",
+"compute": "phoebe01",
+"kind": "phoebe",
+"context": "compute",
+"description": "Method to use for blending model atmosphere and blackbody intensities off the atmosphere grid",
+"choices": [
+"none",
+"blackbody"
+],
+"value": "blackbody",
+"visible_if": "atm:!blackbody,atm:!extern_planckint,atm:!extern_atmx,atm_extrapolation_method:!none,ld_extrapolation_method:!none",
+"copy_for": {
+"kind": [
+"star"
+],
+"component": "*"
+},
+"Class": "ChoiceParameter"
+},
+{
+"qualifier": "extrapolation_max_frac",
+"component": "_default",
+"compute": "phoebe01",
+"kind": "phoebe",
+"context": "compute",
+"description": "Fraction of the number of surface elements allowed to be outside of the atmosphere grid before an error is raised.  Set to 1 to allow all surface elements to be outside of the atmosphere grid without warning.",
+"value": 0.25,
+"default_unit": "",
+"limits": [
+0.0,
+1.0
+],
+"visible_if": "atm:!blackbody,atm:!extern_planckint,atm:!extern_atmx,atm_extrapolation_method:!none",
+"copy_for": {
+"kind": [
+"star"
+],
+"component": "*"
+},
+"Class": "FloatParameter"
 },
 {
 "qualifier": "fti_method",
@@ -2361,7 +2451,7 @@ null
 "compute": "phoebe01",
 "kind": "phoebe",
 "context": "compute",
-"description": "Number of times to sample per-datapoint for finite-time integration",
+"description": "Number of times to sample per-datapoint for finite-time integration (when non-zero exptime)",
 "value": 5,
 "limits": [
 1,
@@ -2556,11 +2646,16 @@ null
 "context": "compute",
 "description": "Atmosphere table",
 "choices": [
-"extern_atmx",
 "phoenix",
 "extern_planckint",
+"extern_atmx",
+"tmap_DAO",
+"blackbody",
 "ck2004",
-"blackbody"
+"tmap_DA",
+"tmap_sdO",
+"tremblay",
+"tmap_DO"
 ],
 "value": "ck2004",
 "copy_for": false,
@@ -2574,15 +2669,154 @@ null
 "context": "compute",
 "description": "Atmosphere table",
 "choices": [
-"extern_atmx",
 "phoenix",
 "extern_planckint",
+"extern_atmx",
+"tmap_DAO",
+"blackbody",
 "ck2004",
-"blackbody"
+"tmap_DA",
+"tmap_sdO",
+"tremblay",
+"tmap_DO"
 ],
 "value": "ck2004",
 "copy_for": false,
 "Class": "ChoiceParameter"
+},
+{
+"qualifier": "atm_extrapolation_method",
+"component": "primary",
+"compute": "phoebe01",
+"kind": "phoebe",
+"context": "compute",
+"description": "Method of extrapolating intensities outside of the atmosphere grid",
+"choices": [
+"none",
+"nearest",
+"linear"
+],
+"value": "linear",
+"visible_if": "atm:!blackbody,atm:!extern_planckint,atm:!extern_atmx",
+"copy_for": false,
+"Class": "ChoiceParameter"
+},
+{
+"qualifier": "atm_extrapolation_method",
+"component": "secondary",
+"compute": "phoebe01",
+"kind": "phoebe",
+"context": "compute",
+"description": "Method of extrapolating intensities outside of the atmosphere grid",
+"choices": [
+"none",
+"nearest",
+"linear"
+],
+"value": "linear",
+"visible_if": "atm:!blackbody,atm:!extern_planckint,atm:!extern_atmx",
+"copy_for": false,
+"Class": "ChoiceParameter"
+},
+{
+"qualifier": "ld_extrapolation_method",
+"component": "primary",
+"compute": "phoebe01",
+"kind": "phoebe",
+"context": "compute",
+"description": "Method of extrapolating limb-darkening intensities outside of the atmosphere grid",
+"choices": [
+"none",
+"nearest",
+"linear"
+],
+"value": "nearest",
+"visible_if": "atm:!blackbody,atm:!extern_planckint,atm:!extern_atmx",
+"copy_for": false,
+"Class": "ChoiceParameter"
+},
+{
+"qualifier": "ld_extrapolation_method",
+"component": "secondary",
+"compute": "phoebe01",
+"kind": "phoebe",
+"context": "compute",
+"description": "Method of extrapolating limb-darkening intensities outside of the atmosphere grid",
+"choices": [
+"none",
+"nearest",
+"linear"
+],
+"value": "nearest",
+"visible_if": "atm:!blackbody,atm:!extern_planckint,atm:!extern_atmx",
+"copy_for": false,
+"Class": "ChoiceParameter"
+},
+{
+"qualifier": "blending_method",
+"component": "primary",
+"compute": "phoebe01",
+"kind": "phoebe",
+"context": "compute",
+"description": "Method to use for blending model atmosphere and blackbody intensities off the atmosphere grid",
+"choices": [
+"none",
+"blackbody"
+],
+"value": "blackbody",
+"visible_if": "atm:!blackbody,atm:!extern_planckint,atm:!extern_atmx,atm_extrapolation_method:!none,ld_extrapolation_method:!none",
+"copy_for": false,
+"Class": "ChoiceParameter"
+},
+{
+"qualifier": "blending_method",
+"component": "secondary",
+"compute": "phoebe01",
+"kind": "phoebe",
+"context": "compute",
+"description": "Method to use for blending model atmosphere and blackbody intensities off the atmosphere grid",
+"choices": [
+"none",
+"blackbody"
+],
+"value": "blackbody",
+"visible_if": "atm:!blackbody,atm:!extern_planckint,atm:!extern_atmx,atm_extrapolation_method:!none,ld_extrapolation_method:!none",
+"copy_for": false,
+"Class": "ChoiceParameter"
+},
+{
+"qualifier": "extrapolation_max_frac",
+"component": "primary",
+"compute": "phoebe01",
+"kind": "phoebe",
+"context": "compute",
+"description": "Fraction of the number of surface elements allowed to be outside of the atmosphere grid before an error is raised.  Set to 1 to allow all surface elements to be outside of the atmosphere grid without warning.",
+"value": 0.25,
+"default_unit": "",
+"limits": [
+0.0,
+1.0
+],
+"visible_if": "atm:!blackbody,atm:!extern_planckint,atm:!extern_atmx,atm_extrapolation_method:!none",
+"copy_for": false,
+"Class": "FloatParameter"
+},
+{
+"qualifier": "extrapolation_max_frac",
+"component": "secondary",
+"compute": "phoebe01",
+"kind": "phoebe",
+"context": "compute",
+"description": "Fraction of the number of surface elements allowed to be outside of the atmosphere grid before an error is raised.  Set to 1 to allow all surface elements to be outside of the atmosphere grid without warning.",
+"value": 0.25,
+"default_unit": "",
+"limits": [
+0.0,
+1.0
+],
+"visible_if": "atm:!blackbody,atm:!extern_planckint,atm:!extern_atmx,atm_extrapolation_method:!none",
+"copy_for": false,
+"Class": "FloatParameter"
 },
 {
 "qualifier": "default_time_source",
@@ -2784,7 +3018,7 @@ null
 "qualifier": "phoebe_version",
 "context": "setting",
 "description": "Version of PHOEBE",
-"value": "2.4.16.dev+feature-contacts",
+"value": "2.5.0",
 "copy_for": false,
 "readonly": true,
 "advanced": true,

@@ -17,7 +17,7 @@ Available environment variables:
 
 """
 
-__version__ = '2.4.22.dev+feature-contacts'
+__version__ = '2.5.5+feature-contacts'
 
 import os as _os
 import sys as _sys
@@ -88,7 +88,12 @@ if _env_variable_bool('PHOEBE_ENABLE_PLOTTING', True):
             except:
                 matplotlib.use('TkAgg')
 
-
+def _usable_cpu_count():
+    if hasattr(_os, 'sched_getaffinity'):
+        return len(_os.sched_getaffinity(0))
+    if hasattr(_os, 'process_cpu_count'):
+        return _os.process_cpu_count() or 1
+    return _multiprocessing.cpu_count()
 
 import logging
 _logger = logging.getLogger("PHOEBE")
@@ -339,17 +344,17 @@ class Settings(object):
 
     def multiprocessing_set_nprocs(self, value):
         if not isinstance(value, int):
-            return TypeError("must be integer")
-        if value > _multiprocessing.cpu_count():
-            return ValueError("only {} CPUs available".format(value))
+            raise TypeError("must be integer")
+        if value > _usable_cpu_count():
+            raise ValueError("only {} CPUs available".format(_usable_cpu_count()))
         elif value < 0:
-            return ValueError("nprocs must be >= 0")
+            raise ValueError("nprocs must be >= 0")
         self._multiprocessing_nprocs = value
 
     @property
     def multiprocessing_nprocs(self):
         if self._multiprocessing_nprocs is None:
-            return _multiprocessing.cpu_count()
+            return _usable_cpu_count()
         return self._multiprocessing_nprocs
 
     def progressbars_on(self):
@@ -384,6 +389,7 @@ from . import utils as _utils
 from . import dynamics as dynamics
 from . import distortions as distortions
 from . import algorithms as algorithms
+from . import features as features
 import libphoebe
 
 # Shortcut to building logger
@@ -882,7 +888,6 @@ add_distl_docstring(mvhistogram_from_data)
 add_distl_docstring(uniform_around)
 add_distl_docstring(gaussian_around)
 
-
 # expose available "kinds" per-context
 def _get_phoebe_funcs(module, devel=False):
     ignore = ['_empty_array', 'deepcopy', 'fnmatch',
@@ -949,7 +954,7 @@ def list_available_features(devel=False):
     ---------
     * (list of strings)
     """
-    return _get_phoebe_funcs(feature, devel=devel)
+    return list(feature._feature_classes.keys())
 
 def list_available_datasets(devel=False):
     """

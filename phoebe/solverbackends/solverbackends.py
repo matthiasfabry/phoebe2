@@ -166,7 +166,12 @@ def _lnprobability(sampled_values, b, params_uniqueids, compute,
         logger.warning("received error while running constraints: {}. lnprobability=-inf".format(err))
         return _return(-np.inf, str(err))
 
-    lnpriors = b.calculate_lnp(distribution=priors, combine=priors_combine, include_constrained=True)
+    try:
+        lnpriors = b.calculate_lnp(distribution=priors, combine=priors_combine, include_constrained=True)
+    except Exception as err:
+        logger.warning("received error while evaluating lnpriors: {}. lnprobability=-inf".format(err))
+        return _return(-np.inf, str(err))
+
     if not np.isfinite(lnpriors):
         # no point in calculating the model then
         return _return(-np.inf, 'lnpriors = -inf')
@@ -244,6 +249,22 @@ def _get_combined_lc(b, datasets, combine, phase_component=None, mask=True, norm
             # TODO: option for this???
             ds_sigmas = np.full_like(ds_fluxes, fill_value=0.001*ds_fluxes.mean())
 
+        # run dataset features attached to this dataset
+        # NOTE: enabled features are per-compute but estimators don't even have a compute
+        # so instead we just include any that are enabled in ANY compute
+        # TODO: copy enabled@feature for all estimators (but not other solvers)
+        enabled_features = b.filter(qualifier='enabled', value=True, **_skip_filter_checks).features
+        for feature in b.filter(context='feature', feature=enabled_features, dataset=dataset, **_skip_filter_checks).features:
+            feature_obj = b.get_feature_code(feature=feature)
+            modified_params = feature_obj.modify_data_for_estimators(b,
+                                                                     lc_ps,
+                                                                     times=ds_times,
+                                                                     fluxes=ds_fluxes,
+                                                                     sigmas=ds_sigmas)
+            ds_times = modified_params.get('times', ds_times)
+            ds_fluxes = modified_params.get('fluxes', ds_fluxes)
+            ds_sigmas = modified_params.get('sigmas', ds_sigmas)
+
         if normalize:
             if combine == 'max':
                 flux_norm = np.nanmax(ds_fluxes)
@@ -285,9 +306,15 @@ def _get_combined_lc(b, datasets, combine, phase_component=None, mask=True, norm
         sigmas_binned, phase_edges, binnumber = binned_statistic(phases, fluxes, statistic='std', bins=phase_bin)
         counts_binned, phase_edges, binnumber = binned_statistic(phases, fluxes, statistic='count', bins=phase_bin)
 
-        if min(counts_binned) <= 1:
-            logger.warning("phase-binning resulted in bin(s) with <=1 entries, ignoring sigmas as cannot determine per-bin sigmas.")
-            sigmas_binned = np.full_like(fluxes_binned, fill_value=np.nan)
+        bad_inds = ~np.isfinite(sigmas_binned) | (sigmas_binned <= 0)
+        if np.any(bad_inds):
+            fill_sigma = np.nanmedian(sigmas_binned[~bad_inds]) if np.any(~bad_inds) else np.nan
+            if not np.isfinite(fill_sigma) or fill_sigma <= 0:
+                fill_sigma = np.nanstd(fluxes_binned)
+            if not np.isfinite(fill_sigma) or fill_sigma <= 0:
+                fill_sigma = 1.0
+            logger.warning("phase-binning resulted in {} of {} bin(s) without a usable per-bin sigma (<=1 entry or zero scatter); adopting sigma={} for those bins.".format(int(np.sum(bad_inds)), len(counts_binned), fill_sigma))
+            sigmas_binned[bad_inds] = fill_sigma
 
         phases_binned = (phase_edges[1:] + phase_edges[:-1]) / 2.
 
@@ -381,9 +408,15 @@ def _get_combined_rv(b, datasets, components, phase_component=None, mask=True, n
         sigmas_binned, phase_edges, binnumber = binned_statistic(phases, rvs, statistic='std', bins=phase_bin)
         counts_binned, phase_edges, binnumber = binned_statistic(phases, rvs, statistic='count', bins=phase_bin)
         counts_single_inds = np.where(counts_binned==0)[0]
-        if min(counts_binned) <= 1:
-            logger.warning("phase-binning resulted in bin(s) with <=1 entries, ignoring sigmas as cannot determine per-bin sigmas.")
-            sigmas_binned = np.full_like(rvs_binned, fill_value=np.nan)
+        bad_inds = ~np.isfinite(sigmas_binned) | (sigmas_binned <= 0)
+        if np.any(bad_inds):
+            fill_sigma = np.nanmedian(sigmas_binned[~bad_inds]) if np.any(~bad_inds) else np.nan
+            if not np.isfinite(fill_sigma) or fill_sigma <= 0:
+                fill_sigma = np.nanstd(rvs_binned)
+            if not np.isfinite(fill_sigma) or fill_sigma <= 0:
+                fill_sigma = 1.0
+            logger.warning("phase-binning resulted in {} of {} bin(s) without a usable per-bin sigma (<=1 entry or zero scatter); adopting sigma={} for those bins.".format(int(np.sum(bad_inds)), len(counts_binned), fill_sigma))
+            sigmas_binned[bad_inds] = fill_sigma
 
         phases_binned = (phase_edges[1:] + phase_edges[:-1]) / 2.
 
@@ -949,7 +982,7 @@ class _PeriodogramBaseBackend(BaseSolverBackend):
                 periods = out.period
                 powers = out.power
             elif algorithm in ['ls']:
-                periods = out[0]
+                periods = 1/out[0]
                 powers = out[1]
             else:
                 raise NotImplementedError("algorithm='{}' not supported".format(algorithm))
@@ -1497,7 +1530,7 @@ class EmceeBackend(BaseSolverBackend):
         else:
             logger.info("emcee: using multiprocessing pool with {} procs".format(conf.multiprocessing_nprocs))
 
-            pool = _pool.MultiPool(processes=conf._multiprocessing_nprocs)
+            pool = _pool.MultiPool(processes=conf.multiprocessing_nprocs)
             failed_samples_buffer = multiprocessing.Manager().list()
             is_master = True
 
@@ -1883,7 +1916,7 @@ class DynestyBackend(BaseSolverBackend):
         else:
             logger.info("dynesty: using multiprocessing pool with {} procs".format(conf.multiprocessing_nprocs))
 
-            pool = _pool.MultiPool(processes=conf._multiprocessing_nprocs)
+            pool = _pool.MultiPool(processes=conf.multiprocessing_nprocs)
             failed_samples_buffer = multiprocessing.Manager().list()
             is_master = True
 
@@ -2423,7 +2456,13 @@ class Differential_CorrectionsBackend(BaseSolverBackend):
         datasets_enabled = b.filter(dataset=datasets_enabled, kind=['lc', 'rv'], context='dataset', **_skip_filter_checks).datasets
 
         # need to ensure we access the obs and sigma arrays in the same order
+        # and only include non-empty observations that will contribute to residuals
         obs_params = b.filter(qualifier=['fluxes', 'rvs'], dataset=datasets_enabled, context='dataset', **_skip_filter_checks).to_list()
+        obs_params = [p for p in obs_params if p.component != '_default' and len(p.get_value())]
+
+        if not len(obs_params):
+            raise ValueError("no observations found in enabled lc/rv datasets for differential corrections")
+
         obs_data = np.concatenate([p.get_value() for p in obs_params])
         obs_sigmas = np.concatenate([b.get_parameter(qualifier=['sigmas'], dataset=p.dataset, component=p.component, context='dataset', **_skip_filter_checks).get_value() for p in obs_params])
 
@@ -2444,6 +2483,8 @@ class Differential_CorrectionsBackend(BaseSolverBackend):
             obs_baseline = np.array([])
             for p in obs_params:
                 if p.component == '_default':
+                    continue
+                if not len(p.get_value()):
                     continue
                 resid, interp_model = b_solver.calculate_residuals(model=model, dataset=p.dataset, component=p.component, return_interp_model=True, as_quantity=False)
                 xi = np.append(xi, resid)
@@ -2559,7 +2600,7 @@ class Differential_EvolutionBackend(BaseSolverBackend):
             is_master = True
         else:
             logger.info("DifferentialEvolution: using multiprocessing pool with {} procs".format(conf.multiprocessing_nprocs))
-            pool = _pool.MultiPool(processes=conf._multiprocessing_nprocs)
+            pool = _pool.MultiPool(processes=conf.multiprocessing_nprocs)
             is_master = True
 
         # temporarily disable MPI within run_compute to disabled parallelizing
