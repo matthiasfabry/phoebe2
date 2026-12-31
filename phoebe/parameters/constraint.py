@@ -220,6 +220,12 @@ def requiv_to_pot_contact(requiv, q, sma, compno=1):
 def pot_to_requiv_contact(pot, q, sma, compno=1):
     return ConstraintParameter(pot._bundle, "pot_to_requiv_contact({}, {}, {}, {})".format(_get_expr(pot), _get_expr(q), _get_expr(sma), compno))
 
+def pot_to_sma_contact(pot, q, requiv, compno=1):
+    return ConstraintParameter(pot._bundle, "pot_to_sma_contact({}, {}, {}, {})".format(_get_expr(pot), _get_expr(q), _get_expr(requiv), compno))
+
+def sma_to_pot_contact(sma, q, requiv, compno=1):
+    return ConstraintParameter(sma._bundle, "sma_to_pot_contact({}, {}, {}, {})".format(_get_expr(sma), _get_expr(q), _get_expr(requiv), compno))
+
 def esinw2per0(ecc, esinw):
     return ConstraintParameter(ecc._bundle, "esinw2per0({}, {})".format(_get_expr(ecc), _get_expr(esinw)))
 
@@ -2792,6 +2798,9 @@ def requiv_to_pot(b, component, solve_for=None, **kwargs):
     elif solve_for == pot:
         lhs = pot
         rhs = requiv_to_pot_contact(requiv, q, sma, compno)
+    elif solve_for == sma:
+        lhs = sma
+        rhs = pot_to_sma_contact(pot, q, requiv, compno)
     else:
         raise NotImplementedError
 

@@ -307,5 +307,42 @@ def pot_to_requiv_contact(pot, q, sma, compno=1):
         # replace this with actual check in the beginning or before function call
         raise ValueError('potential probably out of bounds for contact envelope')
 
+def pot_to_sma_contact(pot, q, requiv, compno=1):
+    """
+    """
+    logger.debug("pot_to_sma_contact(pot={}, q={}, requiv={}, compno={})".format(pot, q, requiv, compno))
+    d = 1.
+    F = 1.
+    crit_pots = libphoebe.roche_critical_potential(q, d, F)
+    crit_pot_L1 = crit_pots['L1']
+    crit_pot_L23 = max(crit_pots['L2'], crit_pots['L3'])
+    if pot > crit_pot_L1:
+        raise ValueError("potential > L1 critical value")
+    if pot < crit_pot_L23:
+        raise ValueError("potential < L2/L3 critical value")
+
+    try:
+        logger.debug("libphoebe.roche_contact_neck_min(pi/2, q={}, d={}, pot={})".format(q, d, pot))
+        nekmin = libphoebe.roche_contact_neck_min(np.pi / 2., q, d, pot)['xmin']
+        logger.debug("libphoebe.roche_contact_partial_area_volume(nekmin={}, q={}, d={}, pot={}, compno={})".format(nekmin, q, d, pot, int(compno-1)))
+        volume_equiv = libphoebe.roche_contact_partial_area_volume(nekmin, q, d, pot, int(compno-1), lvolume=True, ldvolume=False, larea=False)['lvolume']
+        # returns normalized vequiv
+        sma = requiv / (3./4 * 1./np.pi * volume_equiv)**(1./3)
+        return sma
+    except:
+        # replace this with actual check in the beginning or before function call
+        raise ValueError('potential probably out of bounds for contact envelope')
+
+def sma_to_pot_contact(sma, q, requiv, compno=1):
+    """
+    """
+    logger.debug("sma_to_pot_contact(sma={}, q={}, requiv={}, compno={})".format(sma, q, requiv, compno))
+    d = 1.
+    F = 1.
+    vequiv = 4./3*np.pi*(requiv/sma)**3
+    logger.debug("libphoebe.roche_contact_Omega_at_partial_vol(vol={}, phi=pi/2, q={}, d={}, choice={})".format(vequiv, q, d, compno-1))
+    return libphoebe.roche_contact_Omega_at_partial_vol(vequiv, np.pi/2, q, d, choice=compno-1)
+
+
 def distl_from_json(json):
     return _distl.from_json(json)
